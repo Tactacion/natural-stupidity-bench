@@ -1,19 +1,10 @@
 # Handoff: feat/math-typos -> main
 
 Shared files this branch did not edit. The main session applies these at merge, then deletes
-this file. Everything else on the branch is inside the math/typos folders, plus
+this file. Storage paths follow main's move to `pool/` (merged 2e43e49). Everything else on the branch is inside the math/typos folders, plus
 `nsb/tasks/math.py` (new) and `nsb/tasks/typos.py` (approved by the main session).
 
-## 1. `nsb/schema.py` TASK_DEFAULTS (requested by message)
-
-```python
-"typos": {"score_modes": ["know", "be_crowd"], "floor_baseline": "random_edit"},
-"typos_one": {"score_modes": ["be_one"], "floor_baseline": "random_edit"},
-"math_one": {"score_modes": ["be_one"], "floor_baseline": "random_option"},
-# "math" is unchanged: know, be_crowd, excel; random_option
-```
-
-Items list their own `score_modes`, so they validate before this lands.
+## 1. `nsb/schema.py` TASK_DEFAULTS: done in main (2e43e49)
 
 ## 2. `nsb/tasks/__init__.py`
 

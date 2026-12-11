@@ -23,9 +23,11 @@ def sandbox(tmp_path, monkeypatch):
         ("RAW", "data/raw"),
         ("INTERIM", "data/interim"),
         ("REVIEW", "data/review"),
-        ("PUBLIC", "data/processed/public"),
-        ("RESTRICTED", "data/processed/restricted"),
-        ("PRIVATE", "data/processed/private"),
+        ("PROCESSED", "pool"),
+        ("POOL", "pool"),
+        ("PUBLIC", "pool/public"),
+        ("RESTRICTED", "pool/restricted"),
+        ("PRIVATE", "pool/private"),
     ):
         monkeypatch.setattr(paths, name, tmp_path / sub)
     return tmp_path
