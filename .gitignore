@@ -24,3 +24,7 @@ runs/
 
 .DS_Store
 .env
+# NSB benchmark: held-back items, their manifest/salt, and the review file (it shows them)
+benchmark/private/
+data/review/benchmark_review.md
+data/review/benchmark_img/

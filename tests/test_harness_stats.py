@@ -91,6 +91,29 @@ def test_resamples_keep_every_task_s_shape():
     assert s["excel"]["few_clusters"] is False  # no score, no flag
 
 
+def test_few_clusters_looks_at_every_column_of_every_task():
+    rows, clusters, ids = _episodes(3, 4)  # be_one: 3 episodes
+    rows += [{"be_crowd.temperature": 0.5}] * 30  # be_crowd: 30 single items
+    clusters += [f"item:c{i}" for i in range(30)]
+    ids += [f"c{i}" for i in range(30)]
+    td = TaskData(rows, ["low"] * len(rows), clusters=clusters, ids=ids)
+    s = summarize_tasks([td], n_boot=0)
+    assert s["nsb"]["n_clusters"] == 33 and s["nsb"]["few_clusters"]  # its Be-One half: 3
+    assert not s["be_crowd.temperature"]["few_clusters"]
+    big = TaskData([{"be_crowd.temperature": 0.5}] * 30, ["low"] * 30)
+    tiny = TaskData([{"be_crowd.temperature": 0.5}] * 3, ["low"] * 3)
+    two = summarize_tasks([big, tiny], n_boot=0)["nsb"]
+    assert two["n_clusters"] == 33 and two["few_clusters"]  # the 3-item task flags the mean
+
+
+def test_resamples_that_lose_a_column_are_dropped_not_mixed_in():
+    rows = [{"be_crowd.temperature": 0.2}] * 59 + [{"be_crowd.temperature": 0.2, "excel": 1.0}]
+    s = summarize_tasks([TaskData(rows, ["low"] * 60)], n_boot=400)
+    assert s["excel"]["value"] == 1.0
+    assert s["excel"]["n_boot_dropped"] > 100 and s["excel"]["ci"] is None  # most miss it
+    assert s["nsb"]["n_boot_dropped"] == 0 and s["nsb"]["ci"] == pytest.approx([0.2, 0.2])
+
+
 # ---- paired comparisons ----------------------------------------------------------------------
 
 
@@ -104,7 +127,8 @@ def _crowd(values, ids=None):
 def test_paired_difference_of_a_model_with_itself_is_exactly_zero():
     td = _crowd(np.linspace(0, 1, 30))
     s = summarize_paired([(td, td)], n_boot=200)["nsb"]
-    assert s["value"] == 0 and s["ci"] == [0.0, 0.0] and s["p_a_better"] == 0.0
+    assert s["value"] == 0 and s["ci"] == [0.0, 0.0]
+    assert s["p_a_better"] == 0.5  # ties count half, so the swapped pair reads 1 - 0.5
 
 
 def test_pairing_finds_a_small_consistent_gain_that_separate_intervals_hide():
@@ -184,6 +208,37 @@ def test_board_holds_paired_differences_and_flags_flips_under_rewording():
     assert rob["models"]["A"]["spread"]["nsb"] == pytest.approx(0.2)
     kinds = {(f["kind"], f["variant"]) for f in rob["flips"]}
     assert ("ranking", "r1") in kinds and ("know_be_gap", "r1") in kinds
+
+
+def test_flips_compare_the_same_tasks_and_partial_variants_keep_main_columns():
+    base = np.linspace(0.3, 0.5, 30)
+    results = [
+        # A beats B on t1; A also ran a weak t2, so A's own all-task mean is below B's
+        _result("A", "t1", _vals(base + 0.2)),
+        _result("A", "t2", _vals(base * 0 + 0.05)),
+        _result("B", "t1", _vals(base)),
+        # the reworded t1 changes nothing: no flip, whatever the task sets
+        _result("A", "t1", _vals(base + 0.2), variant="r1"),
+        _result("B", "t1", _vals(base), variant="r1"),
+        # a variant run of Know only keeps main's Be-Crowd column: NSB is unchanged
+        _result("A", "t2", [{"know": 1.0}] * 30, variant="r2"),
+    ]
+    board = build_board(results, split="test_public", n_boot=200)
+    rob = board["robustness"]
+    assert rob["flips"] == []
+    a = rob["models"]["A"]
+    assert a["by_variant"]["r2"]["nsb"] == pytest.approx(a["by_variant"]["main"]["nsb"])
+    assert a["by_variant"]["r2"]["know"] == 1.0 and a["tasks_with_variant"]["r2"] == ["t2"]
+    # B never ran r2: no ranking test for it, and no row
+    assert "r2" not in rob["models"]["B"]["by_variant"]
+
+
+def test_board_notes_be_one_results_without_episode_ids():
+    r = _result("A", "t", [{"be_one": 1.0}, {"be_one": 0.0}])
+    for i in r["items"]:
+        del i["e"], i["p"]
+    board = build_board([r], split="test_public", n_boot=0)
+    assert any("without episode ids" in n and "A / t" in n for n in board["notes"])
 
 
 def test_robust_results_raise_no_flags():
