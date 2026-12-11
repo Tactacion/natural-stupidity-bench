@@ -16,6 +16,7 @@ dependencies = [
     "jellyfish>=1.0",       # phonetic codes for typo classification
     "wordfreq>=3.1",        # real-word check for typo classification
     "pillow>=10.0",
+    "nltk>=3.9",            # ProtoQA WordNet answer matcher (survey_says)
 ]
 
 [project.optional-dependencies]
