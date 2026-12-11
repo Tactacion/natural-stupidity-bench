@@ -19,7 +19,11 @@ if TYPE_CHECKING:
 
 
 def _cut(text: str, stops: tuple[str, ...]) -> tuple[str, bool]:
-    idx = [text.find(s) for s in stops if s and s in text]
+    """Cut at the first stop string, ignoring leading whitespace (" e4" must not stop on " ")."""
+    start = len(text) - len(text.lstrip())
+    if start == len(text):
+        return text, False
+    idx = [i for s in stops if s and (i := text.find(s, start)) >= 0]
     if idx:
         return text[: min(idx)], True
     return text, False
