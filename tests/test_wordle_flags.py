@@ -62,6 +62,18 @@ def setup():
         g = [EXTRA[50], target] if EXTRA[50] != target else [target]
         people.setdefault("lucky", []).append(_game(i, "lucky", day, g, target))
         i += 1
+
+        # skilled but honest: when only a few answers are left, a better-than-uniform eye
+        # for the answer (like favouring common words); otherwise a typical player
+        def skilled(b, target=target):
+            left = _left(b)
+            if len(left) <= 4 and prng.random() < 0.25:
+                return target
+            return prng.choice(left)
+
+        g = _play(target, EXTRA[52], skilled)
+        people.setdefault("skilled", []).append(_game(i, "skilled", day, g, target))
+        i += 1
         # follows the solver every step
         g = _play(target, EXTRA[51], lambda b: sc.best(b, False)[0])
         people.setdefault("solver", []).append(_game(i, "solver", day, g, target))
@@ -84,7 +96,8 @@ def test_flags_the_lucky_and_the_solver_follower_only(setup):
     assert "implausible_luck" in flags["lucky"]
     assert "matches_solver" in flags["solver"]
     assert not any(a.startswith("typ") for a in flags), flags
-    assert rep["people_judged"] == 32 and rep["flagged"] == len(flags)
+    assert "skilled" not in flags  # an edge, not an implausible one
+    assert rep["people_judged"] == 33 and rep["flagged"] == len(flags)
     assert 0.5 < rep["luck_scale_median_player"] < 2.0  # typical players are the null
     assert all(r["person_id"].startswith("p_") for r in rep["flagged_people"])
     assert all("hit_ps" not in r for r in rep["flagged_people"])
@@ -143,3 +156,30 @@ def test_fast_best_matches_solver_up_to_exact_ties(setup):
             assert part(ours) == part(ref) and (ours in cs) == (ref in cs)
             assert ours < ref or ours in cs  # the documented tie-break
     assert checked >= 5
+
+
+def test_parallel_evidence_equals_serial(setup):
+    people, sc = setup
+    some = dict(list(people.items())[:8])
+    serial = W._all_evidence(some, sc, workers=1)
+    parallel = W._all_evidence(some, sc, workers=2)
+    assert serial.keys() == parallel.keys()
+    for a in serial:
+        assert serial[a] == parallel[a]  # deterministic: same numbers either way
+
+
+def test_solver_test_looks_at_capped_games(setup, monkeypatch):
+    people, sc = setup
+    monkeypatch.setattr(W, "SOLVER_MAX_GAMES", 5)
+    e = W.person_evidence(people["solver"], sc)
+    full = len(people["solver"])
+    assert e["games"] == full and e["match_days"] <= 5
+
+
+def test_luck_needs_a_large_effect_not_just_significance(setup, monkeypatch):
+    people, sc = setup
+    monkeypatch.setattr(W, "LUCK_MIN_RATIO", 1e9)  # nobody is that lucky
+    flags, rep = W.person_flags(people, sc)
+    assert "implausible_luck" not in flags.get("lucky", [])
+    assert rep["thresholds"]["luck_min_ratio"] == 1e9
+    assert set(rep["luck_ratio_quantiles_by_games"]) == {"10-24", "25-49", "50-99", "100+"}

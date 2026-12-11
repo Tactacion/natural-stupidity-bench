@@ -2,16 +2,17 @@
 
 This branch replaces 47654b5's wordle build: the same task name `wordle`, new data and code.
 
-1. **`nsb/run.py`:** `BUILDERS["wordle"] = "nsb.sources.wordle"`. This branch deletes
-   `nsb/sources/wordle_reddit.py`, so `nsb build wordle` needs this line.
+1. **`nsb/run.py`:** `BUILDERS["wordle"] = "nsb.sources.wordle"`. After that change
+   `nsb/sources/wordle_reddit.py` is unused and can be deleted. This branch keeps it until
+   then, so `nsb build wordle` never points at a missing module.
 2. **`nsb/schema.py` (`TASK_DEFAULTS["wordle"]`):** the user's brief for this branch asks for
    Be-One and Excel on Wordle ("Excel: optimal next guess from a solver (max-entropy heuristic;
    note which one)"). Suggested value:
    `{"score_modes": ["know", "be_crowd", "be_one", "excel"], "floor_baseline": "random_valid_guess"}`.
    Every item already sets its own `score_modes`, so nothing breaks without it.
-3. **`.gitignore`:** add `data/review/wordle_sample.md`. The user asked for the review sample at
-   that path, but it shows real Reddit players' games (`redistributable=false`), so it must not
-   be committed. This branch leaves it untracked.
+3. **Review sample:** it is written to `data/review/restricted/wordle_sample.md` (already
+   gitignored), not `data/review/wordle_sample.md`, because it shows real players' games
+   (`redistributable=false`). No `.gitignore` change is needed.
 4. **`nsb/curate/review.py` (`render_wordle`):** it reads `meta.hard_consistent_share`, which the
    new items don't have, so it would print "0% played hard-mode-consistent games". Suggested body:
 
@@ -39,3 +40,9 @@ This branch replaces 47654b5's wordle build: the same task name `wordle`, new da
 
 6. **`NOTES.md`:** the section text is sent by message. It summarises
    `tracks/mistakes/wordle/README.md`.
+
+7. **Leaderboard (optional):** `Wordle.aggregate()` adds `format_check` to the Be-Crowd
+   summary. `format_sensitive: true` marks a model whose Be-Crowd score moves by at least 0.05
+   between the Scoredle and non-Scoredle reference crowds (equal sizes), with a 95% interval
+   that excludes zero. Headline scores use all formats combined. This is the robustness flag
+   the user asked for; surfacing it next to the score would make it visible.
