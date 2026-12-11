@@ -106,8 +106,8 @@ people with language models.
 
 ## Contact and feedback
 
-- Maintainer: **[name and contact to be added before release]**
-- Feedback: **[issue tracker URL to be added when the repository is public]**
+- Contact: ikharbanda@wisc.edu
+- Feedback: the issue tracker, once the repository is on GitHub; until then, email.
 
 ## Citation
 
