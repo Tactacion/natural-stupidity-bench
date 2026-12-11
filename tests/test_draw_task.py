@@ -258,3 +258,12 @@ def test_review_picks_never_use_private_references():
     items = [item("test_private", ["k1", "k2"]), item("dev", ["k3", "k4"])]
     picks = Q.review_picks(data, items)
     assert picks and {str(WD.key_id[i]) for _, i in picks} <= {"k3", "k4"}
+
+
+def test_floor_ceiling_hooks():
+    crowd, one = QuickDraw(), QuickDrawOne()
+    assert crowd.floor_ceiling(make_item(), "be_crowd") == (0.45, 0.8)
+    assert crowd.floor_ceiling(make_item(), "excel") is None
+    assert QuickDrawPersonas().floor_ceiling(make_item(), "be_crowd") == (0.45, 0.8)
+    assert one.floor_ceiling(make_one_item(), "be_one") == (0.2, None)
+    assert one.floor_ceiling(make_one_item(), "be_crowd") is None
