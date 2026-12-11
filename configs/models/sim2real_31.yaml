@@ -1,0 +1,18 @@
+# PLACEHOLDER: the 31 simulators from arXiv 2603.11245 (Sim2Real), for validating NSB against
+# that paper's realism scores. It is filled from configs/models/sim2real_usi.csv, which is not
+# in the repo yet: drop the CSV in configs/models/, run `nsb sim2real --init`, then map each
+# simulator to a spec by hand. Until then this file holds no runnable models and `nsb run
+# --models` refuses it with a clear message.
+#
+# One entry per simulator:
+#   - paper_name: <name as written in the paper/CSV>
+#     spec: hf-instruct:<org>/<repo>    # or anthropic:/openai:/openrouter:<id>; empty if none
+#     label: <name to show>
+#     match: exact | probable | uncertain | none
+#     match_note: <why this spec; what is uncertain>
+#     usi_overall: <from the CSV>
+#     usi_v2: <from the CSV>
+source: arXiv:2603.11245
+status: placeholder
+expected_count: 31
+models: []
