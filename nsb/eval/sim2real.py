@@ -195,10 +195,11 @@ def spearman_report(
     if boots:
         out["ci"] = [float(np.percentile(boots, 2.5)), float(np.percentile(boots, 97.5))]
     rx, ry = rankdata(xa), rankdata(ya)
-    hits = sum(
-        abs(float(np.corrcoef(rx, rng.permutation(ry))[0, 1])) >= abs(rho) - 1e-12
-        for _ in range(n_perm)
-    )
+    # all permutations at once: Pearson on ranks = centred dot product / norms
+    cx, cy = rx - rx.mean(), ry - ry.mean()
+    perms = rng.permuted(np.tile(cy, (n_perm, 1)), axis=1)
+    r_perm = perms @ cx / (np.linalg.norm(cx) * np.linalg.norm(cy))
+    hits = int(np.sum(np.abs(r_perm) >= abs(rho) - 1e-12))
     out["p_perm"] = (hits + 1) / (n_perm + 1)
     return out
 
@@ -213,7 +214,7 @@ def our_scores(
     from nsb.leaderboard.build import build_board, collect
 
     board = build_board(
-        collect(results_dir, split),
+        collect(results_dir, split, include_toy=include_toy),
         split=split,
         include_toy=include_toy,
         primary_crowd=primary_crowd,
