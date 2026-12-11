@@ -8,7 +8,12 @@
 
 Players are candidates by default. With --key (cand_id -> item_id/model) and optionally --join
 (rows keyed by variant_id / item_id / id), votes are re-labelled by any field (`--by model`,
-`--by source`, ...). A vote between two candidates with the same label is dropped.
+`--by source`, ...). A vote between two candidates with the same label is dropped, and so is a
+vote whose cand_id is not in the key (both counts are printed to stderr). `--by` needs `--key`.
+
+Votes are only compared within a group (same task and same model), so a label that is constant
+within a group (`--by model`) leaves no games. `--by model` therefore exits with an error; use a
+label that varies within a group (`--by source` for the transplant), or build cross-model groups.
 
 Bradley-Terry: P(i beats j) = p_i / (p_i + p_j), fit by Hunter's (2004) MM algorithm. A tie
 counts as half a win each way. A weak prior (`--prior`, default 0.5) adds that many virtual wins
@@ -23,26 +28,45 @@ import argparse
 import json
 import math
 import random
+import sys
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 ELO_PER_LOG = 400 / math.log(10)
+TINY = 1e-300  # floor for strengths, so log(0) cannot happen when prior == 0
+
+
+def _log(v: float) -> float:
+    return math.log(max(v, TINY))
 
 
 def outcomes(
-    votes: Sequence[Mapping[str, Any]], criterion: str, label: Mapping[str, str] | None = None
+    votes: Sequence[Mapping[str, Any]],
+    criterion: str,
+    label: Mapping[str, str] | None = None,
+    stats: dict[str, int] | None = None,
 ) -> list[tuple[str, str, float]]:
-    """(a, b, score of a) with score 1 = a better, 0 = b better, 0.5 = tie."""
+    """(a, b, score of a) with score 1 = a better, 0 = b better, 0.5 = tie.
+
+    Unusable votes are dropped; if `stats` is given it counts them: "missing_label" (a cand_id
+    not in the key) and "same_label" (both sides carry the same label)."""
+
+    def drop(reason: str) -> None:
+        if stats is not None:
+            stats[reason] = stats.get(reason, 0) + 1
+
     out = []
     for v in votes:
         a, b = v["left"], v["right"]
         if label is not None:
             if a not in label or b not in label:
+                drop("missing_label")
                 continue
             a, b = label[a], label[b]
         if a == b:
+            drop("same_label")
             continue
         s = {"left": 1.0, "right": 0.0, "tie": 0.5}[v[criterion]]
         out.append((a, b, s))
@@ -52,7 +76,11 @@ def outcomes(
 def bradley_terry(
     games: Sequence[tuple[str, str, float]], prior: float = 0.5, iters: int = 500, tol: float = 1e-9
 ) -> dict[str, float]:
-    """Log-strengths (mean-centered) by MM with `prior` virtual wins+losses vs a unit player."""
+    """Log-strengths by MM with `prior` virtual wins+losses vs a unit player (centered on output).
+
+    With prior > 0 the reference player (strength 1) fixes the scale, so the iterate is the MAP
+    estimate and is not renormalized. With prior == 0 the scale is free, so each iteration is
+    renormalized by the geometric mean."""
     players = sorted({p for a, b, _ in games for p in (a, b)})
     if not players:
         return {}
@@ -71,14 +99,15 @@ def bradley_terry(
         new = {}
         for i in players:
             denom = sum(n / (p[i] + p[j]) for j, n in nbrs[i]) + 2 * prior / (p[i] + 1.0)
-            new[i] = (wins[i] + prior) / denom
-        g = math.exp(sum(math.log(v) for v in new.values()) / len(new))
-        new = {k: v / g for k, v in new.items()}
-        delta = max(abs(math.log(new[k]) - math.log(p[k])) for k in players)
+            new[i] = max((wins[i] + prior) / denom, TINY)
+        if prior == 0:
+            g = math.exp(sum(_log(v) for v in new.values()) / len(new))
+            new = {k: v / g for k, v in new.items()}
+        delta = max(abs(_log(new[k]) - _log(p[k])) for k in players)
         p = new
         if delta < tol:
             break
-    logs = {k: math.log(v) for k, v in p.items()}
+    logs = {k: _log(v) for k, v in p.items()}
     mu = sum(logs.values()) / len(logs)
     return {k: v - mu for k, v in logs.items()}
 
@@ -153,14 +182,29 @@ def table(
     return rows
 
 
+def _lines(path: Path) -> list[str]:
+    # split on "\n" only: str.splitlines() also breaks on U+2028 etc., which notes may contain
+    return [x for x in path.read_text(encoding="utf-8").split("\n") if x.strip()]
+
+
+def read_votes(path: Path) -> list[dict]:
+    """Vote rows; unreadable lines (e.g. a truncated last line after a crash) are skipped."""
+    rows = []
+    for n, line in enumerate(_lines(path), 1):
+        try:
+            rows.append(json.loads(line))
+        except ValueError as e:
+            print(f"warning: skipping unreadable vote line {n} in {path}: {e}", file=sys.stderr)
+    return rows
+
+
 def load_labels(key: Path, join: Path | None, by: str) -> dict[str, str]:
-    keys = [json.loads(x) for x in key.read_text().splitlines() if x.strip()]
+    keys = [json.loads(x) for x in _lines(key)]
     joined: dict[str, dict] = {}
     if join:
-        for x in join.read_text().splitlines():
-            if x.strip():
-                r = json.loads(x)
-                joined[r.get("variant_id") or r.get("item_id") or r["id"]] = r
+        for x in _lines(join):
+            r = json.loads(x)
+            joined[r.get("variant_id") or r.get("item_id") or r["id"]] = r
     out = {}
     for k in keys:
         row = {**k, **joined.get(k["item_id"], {})}
@@ -181,9 +225,25 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--prior", type=float, default=0.5)
     ap.add_argument("--bootstrap", type=int, default=300)
     args = ap.parse_args(argv)
-    votes = [json.loads(x) for x in args.votes.read_text().splitlines() if x.strip()]
+    if args.by and not args.key:
+        ap.error("--by needs --key (candidates_key.jsonl)")
+    votes = read_votes(args.votes)
     label = load_labels(args.key, args.join, args.by) if args.by else None
-    games = outcomes(votes, args.criterion, label)
+    stats: dict[str, int] = {}
+    games = outcomes(votes, args.criterion, label, stats)
+    if stats:
+        detail = ", ".join(f"{k}={v}" for k, v in sorted(stats.items()))
+        print(f"dropped {sum(stats.values())} of {len(votes)} votes ({detail})", file=sys.stderr)
+    if args.by and not games:
+        print(
+            f"--by {args.by}: 0 of {len(votes)} votes can be compared. Each vote pairs two "
+            f"candidates from the same group (same task and same model), so a label that is "
+            f"constant within a group makes every vote a same-label vote, and those are dropped. "
+            f"Use a label that varies within a group (e.g. --by source for the transplant "
+            f"variants), or build groups across models to fit per model.",
+            file=sys.stderr,
+        )
+        return 2
     rows = table(games, args.prior, args.bootstrap)
     print(
         json.dumps(
