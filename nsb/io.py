@@ -2,9 +2,11 @@
 
 Items are partitioned on disk so that git can only ever see public data:
 
-    data/processed/public/<task>/<split>.jsonl      redistributable, dev + test_public (committed)
-    data/processed/restricted/<task>/<split>.jsonl  redistributable == False (gitignored)
-    data/processed/private/<task>/test_private.jsonl  every test_private item (gitignored)
+    pool/public/<task>/<split>.jsonl      redistributable, dev + test_public (committed)
+    pool/restricted/<task>/<split>.jsonl  redistributable == False (gitignored)
+    pool/private/<task>/test_private.jsonl  every test_private item (gitignored)
+
+The pool is internal. The benchmark (benchmark/) is chosen from it by nsb/curate/select.py.
 """
 
 from __future__ import annotations

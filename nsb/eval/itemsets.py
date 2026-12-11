@@ -37,7 +37,7 @@ class ItemSetError(ValueError):
 
 
 def benchmark_dir() -> Path:
-    return getattr(paths, "BENCHMARK", paths.ROOT / "benchmark")
+    return paths.BENCHMARK
 
 
 def manifest_path() -> Path:
