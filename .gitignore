@@ -11,8 +11,8 @@ dist/
 data/raw/
 data/interim/
 # Non-redistributable items and the private test split are never committed
-data/processed/restricted/
-data/processed/private/
+pool/restricted/
+pool/private/
 data/review/restricted/
 
 # Model weights / caches / run outputs

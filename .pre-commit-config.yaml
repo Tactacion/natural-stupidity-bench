@@ -17,6 +17,6 @@ repos:
     hooks:
       - id: no-private-split
         name: never commit test_private items
-        entry: bash -c 'if git diff --cached --name-only | grep -E "test_private|processed/private|processed/restricted"; then echo "Refusing to commit private/restricted data"; exit 1; fi'
+        entry: scripts/no_private_items.sh
         language: system
         pass_filenames: false
