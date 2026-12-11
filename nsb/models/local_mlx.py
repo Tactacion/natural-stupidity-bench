@@ -12,6 +12,8 @@ from __future__ import annotations
 from nsb.models.base import ModelAdapter, Prompt, cut_at_stop
 from nsb.models.local_hf import _limits, encode_prompt
 
+_cut = cut_at_stop  # the name main's tests import; same leading-whitespace rule
+
 
 class MLXModel(ModelAdapter):
     supports_loglik = True
