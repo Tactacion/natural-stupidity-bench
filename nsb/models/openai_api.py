@@ -3,16 +3,19 @@
 OpenRouter speaks the OpenAI wire format. `openrouter-base:` uses the text completions endpoint
 so base (non-instruct) models get the few-shot completion prompt, like local base models.
 
+API keys come from the key file (`nsb.keys`) when a batch of samples starts, never from the
+environment, and are not kept between calls (user rule, 2026-12-11).
+
 OpenRouter may route one model id to different providers (and quantizations). To pin one, put
 `extra_body: {provider: {order: [...], allow_fallbacks: false}}` in the model's YAML options.
 """
 
 from __future__ import annotations
 
-import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from nsb.keys import api_key
 from nsb.models.base import ModelAdapter, Prompt, cut_at_stop
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
@@ -33,17 +36,23 @@ class _OpenAIBase(ModelAdapter):
         **kw,
     ) -> None:
         super().__init__(name, **kw)
-        self._client = client  # created on first use, so a cache-only rerun needs no credentials
+        self._client = client  # injected (tests) only; real clients are made per call, see client
+        self._openai = None  # the SDK's OpenAI class, imported on first use
         self.concurrency = max(1, int(concurrency))
         self.extra_body = extra_body or None
 
-    @property
-    def client(self):
-        if self._client is None:
+    def new_client(self):
+        """A client holding the key read just now from the key file (not the environment)."""
+        if self._openai is None:
             from openai import OpenAI  # optional dependency: `uv sync --extra api`
 
-            self._client = OpenAI(base_url=self.base_url, api_key=os.environ.get(self.key_env))
-        return self._client
+            self._openai = OpenAI
+        return self._openai(base_url=self.base_url, api_key=api_key(self.key_env))
+
+    @property
+    def client(self):
+        """The injected client, else a fresh one (nothing cached; see the module docstring)."""
+        return self._client if self._client is not None else self.new_client()
 
     def _check(self, choice, text: str | None) -> str:
         if getattr(choice, "finish_reason", None) == "length":
@@ -74,7 +83,8 @@ class OpenAIChatModel(_OpenAIBase):
     kind = "chat"
 
     def generate(self, prompt: Prompt, n: int, temperature: float) -> list[str]:
-        resp = self.client.chat.completions.create(
+        client = self.client
+        resp = client.chat.completions.create(
             model=self.name,
             messages=prompt.chat_messages(),
             temperature=temperature,
@@ -97,8 +107,10 @@ class OpenRouterChatModel(_OpenAIBase):
     key_env = "OPENROUTER_API_KEY"
 
     def generate(self, prompt: Prompt, n: int, temperature: float) -> list[str]:
+        client = self.client
+
         def one() -> str:
-            resp = self.client.chat.completions.create(
+            resp = client.chat.completions.create(
                 model=self.name,
                 messages=prompt.chat_messages(),
                 temperature=temperature,
@@ -120,8 +132,10 @@ class OpenRouterBaseModel(_OpenAIBase):
     key_env = "OPENROUTER_API_KEY"
 
     def generate(self, prompt: Prompt, n: int, temperature: float) -> list[str]:
+        client = self.client
+
         def one() -> str:
-            resp = self.client.completions.create(
+            resp = client.completions.create(
                 model=self.name,
                 prompt=prompt.text,
                 temperature=temperature,

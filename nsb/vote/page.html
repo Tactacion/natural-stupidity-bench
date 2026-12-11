@@ -16,6 +16,7 @@
   header .progress { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
   main { max-width: 1100px; margin: 0 auto; padding: 20px; }
   .context { white-space: pre-wrap; color: var(--muted); margin: 0 0 16px; }
+  .card .context { margin: 0 0 10px; font-size: 13px; }
   .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
   @media (max-width: 760px) { .pair { grid-template-columns: 1fr; } }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; min-height: 160px; }
@@ -53,10 +54,10 @@
   </form>
 
   <section id="vote" hidden>
-    <p class="context" id="context"></p>
+    <p class="context" id="context" hidden></p>
     <div class="pair">
-      <div class="card"><h2>A</h2><div id="left"></div></div>
-      <div class="card"><h2>B</h2><div id="right"></div></div>
+      <div class="card"><h2>A</h2><p class="context" id="ctx-left" hidden></p><div id="left"></div></div>
+      <div class="card"><h2>B</h2><p class="context" id="ctx-right" hidden></p><div id="right"></div></div>
     </div>
     <div class="q" role="group" aria-labelledby="q-useful">
       <div class="label" id="q-useful">More useful</div>
@@ -117,6 +118,9 @@
     el.appendChild(pre);
   }
 
+  // each side's task text goes with its own response; a shared one is shown once above the pair
+  function setText(id, text) { $(id).textContent = text || ""; $(id).hidden = !text; }
+
   function setProgress(p) { if (p) $("progress").textContent = `${p.done} / ${p.total} pairs`; }
 
   function reset() {
@@ -126,15 +130,18 @@
     $("submit").disabled = true;
   }
 
-  async function next() {
-    $("error").textContent = "";
+  async function next(message) {
+    $("error").textContent = message || "";
     const r = await fetch(`/api/next?voter=${encodeURIComponent(voter)}`);
     const data = await r.json();
     if (!r.ok) { $("error").textContent = data.error || "error"; return; }
     setProgress(data.progress);
     if (data.done) { $("vote").hidden = true; $("done").hidden = false; return; }
     token = data.token;
-    $("context").textContent = data.context || "";
+    const shared = (data.left.context || "") === (data.right.context || "");
+    setText("context", shared ? data.left.context : "");
+    setText("ctx-left", shared ? "" : data.left.context);
+    setText("ctx-right", shared ? "" : data.right.context);
     show($("left"), data.left);
     show($("right"), data.right);
     reset();
@@ -155,8 +162,8 @@
     const r = await fetch("/api/vote", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token, useful: answers.useful, surprising: answers.surprising, note: $("note").value }) });
     const data = await r.json();
-    if (!r.ok) { $("error").textContent = data.error || "error"; $("submit").disabled = false; return; }
     token = null;
+    if (!r.ok) { next(data.error || "error"); return; }  // stale or duplicate: fetch a fresh pair
     next();
   }
 
