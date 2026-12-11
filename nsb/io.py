@@ -15,7 +15,7 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from nsb import paths
-from nsb.schema import SPLITS, Item
+from nsb.schema import SPLITS, Item, migrate
 
 
 def partition_dir(item: Item) -> Path:
@@ -69,8 +69,23 @@ def load_items(task: str, splits: Iterable[str] = SPLITS) -> list[Item]:
         if f.stem not in wanted:
             continue
         with f.open() as fh:
-            items.extend(Item.model_validate_json(line) for line in fh if line.strip())
+            items.extend(
+                Item.model_validate(migrate(json.loads(line))) for line in fh if line.strip()
+            )
     return items
+
+
+def migrate_stored(task: str | None = None) -> dict[str, int]:
+    """Rewrite stored item files in place at the current schema version."""
+    counts: dict[str, int] = {}
+    for f in iter_item_files(task):
+        with f.open() as fh:
+            items = [Item.model_validate(migrate(json.loads(x))) for x in fh if x.strip()]
+        with f.open("w") as fh:
+            for it in items:
+                fh.write(it.model_dump_json() + "\n")
+        counts[str(f.relative_to(paths.ROOT))] = len(items)
+    return counts
 
 
 def list_tasks() -> list[str]:
