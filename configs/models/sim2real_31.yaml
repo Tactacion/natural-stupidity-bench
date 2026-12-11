@@ -1,0 +1,12 @@
+# PLACEHOLDER: the 31 models from arXiv 2603.11245, for validating NSB against that paper's
+# results. The list will be filled in once the names are provided; until then this file holds
+# no runnable models and `nsb run --models` refuses it with a clear message.
+#
+# Fill in one entry per model, e.g.
+#   - spec: hf-instruct:<org>/<repo>       # or anthropic:/openai:/openrouter:<id>
+#     label: <name as written in the paper>
+#     notes: <paper's identifier, if different>
+source: arXiv:2603.11245
+status: placeholder
+expected_count: 31
+models: []

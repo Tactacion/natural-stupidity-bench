@@ -1,87 +1,127 @@
-"""OpenAI and OpenRouter adapters (paid; refuse to run without --allow-paid).
+"""OpenAI and OpenRouter adapters (paid; never constructed without --yes).
 
-OpenRouter speaks the OpenAI wire format. `openrouter-base:` uses the legacy completions endpoint
-so base (non-instruct) models can be prompted with the completion-form prompt.
+OpenRouter speaks the OpenAI wire format. `openrouter-base:` uses the text completions endpoint
+so base (non-instruct) models get the few-shot completion prompt, like local base models.
+
+OpenRouter may route one model id to different providers (and quantizations). To pin one, put
+`extra_body: {provider: {order: [...], allow_fallbacks: false}}` in the model's YAML options.
 """
 
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
-from nsb.models.base import ModelAdapter
-
-if TYPE_CHECKING:
-    from nsb.schema import Item
-    from nsb.tasks.base import Prompt, Task
+from nsb.models.base import ModelAdapter, Prompt, cut_at_stop
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
 
 
-def _messages(prompt: Prompt) -> list[dict]:
-    msgs = [{"role": "system", "content": prompt.system}] if prompt.system else []
-    return [*msgs, {"role": "user", "content": prompt.user}]
-
-
-class OpenAIChatModel(ModelAdapter):
-    kind = "chat"
+class _OpenAIBase(ModelAdapter):
     paid = True
     base_url: str | None = None
     key_env = "OPENAI_API_KEY"
 
-    def __init__(self, name: str, **kw) -> None:
+    def __init__(
+        self,
+        name: str,
+        *,
+        concurrency: int = 8,
+        extra_body: dict[str, Any] | None = None,
+        client=None,
+        **kw,
+    ) -> None:
         super().__init__(name, **kw)
-        from openai import OpenAI  # optional dependency: `uv sync --extra api`
+        self._client = client  # created on first use, so a cache-only rerun needs no credentials
+        self.concurrency = max(1, int(concurrency))
+        self.extra_body = extra_body or None
 
-        self.client = OpenAI(base_url=self.base_url, api_key=os.environ.get(self.key_env))
+    @property
+    def client(self):
+        if self._client is None:
+            from openai import OpenAI  # optional dependency: `uv sync --extra api`
 
-    def sample(
-        self, prompt: Prompt, *, k: int, temperature: float, item: Item, task: Task
-    ) -> list[str]:
+            self._client = OpenAI(base_url=self.base_url, api_key=os.environ.get(self.key_env))
+        return self._client
+
+    def _record(self, resp) -> None:
+        usage = getattr(resp, "usage", None)
+        self._add_usage(getattr(usage, "prompt_tokens", 0), getattr(usage, "completion_tokens", 0))
+
+    def _many(self, fn, n: int) -> list[str]:
+        if self.concurrency == 1 or n == 1:
+            return [fn() for _ in range(n)]
+        with ThreadPoolExecutor(max_workers=min(self.concurrency, n)) as pool:
+            return list(pool.map(lambda _: fn(), range(n)))
+
+    def _extra(self) -> dict[str, Any]:
+        return {"extra_body": self.extra_body} if self.extra_body else {}
+
+
+class OpenAIChatModel(_OpenAIBase):
+    """OpenAI: one request with n=k choices."""
+
+    kind = "chat"
+
+    def generate(self, prompt: Prompt, n: int, temperature: float) -> list[str]:
         resp = self.client.chat.completions.create(
             model=self.name,
-            messages=_messages(prompt),
+            messages=prompt.chat_messages(),
             temperature=temperature,
-            n=k,
-            max_tokens=max(prompt.max_tokens, 64),
+            n=n,
+            max_completion_tokens=prompt.chat_max_tokens,
+            **self._extra(),
         )
-        return [c.message.content or "" for c in resp.choices]
+        self._record(resp)
+        out = [c.message.content or "" for c in resp.choices]
+        if len(out) != n:
+            raise RuntimeError(f"{self.name}: asked for {n} choices, got {len(out)}")
+        return out
 
 
-class OpenRouterChatModel(OpenAIChatModel):
+class OpenRouterChatModel(_OpenAIBase):
+    """OpenRouter chat: one request per sample (not every provider honours n>1)."""
+
+    kind = "chat"
     base_url = OPENROUTER_URL
     key_env = "OPENROUTER_API_KEY"
 
-    def sample(
-        self, prompt: Prompt, *, k: int, temperature: float, item: Item, task: Task
-    ) -> list[str]:
-        # Not every OpenRouter provider honours n>1, so draw samples one at a time.
-        out = []
-        for _ in range(k):
+    def generate(self, prompt: Prompt, n: int, temperature: float) -> list[str]:
+        def one() -> str:
             resp = self.client.chat.completions.create(
                 model=self.name,
-                messages=_messages(prompt),
+                messages=prompt.chat_messages(),
                 temperature=temperature,
-                max_tokens=max(prompt.max_tokens, 64),
+                top_p=1.0,
+                max_tokens=prompt.chat_max_tokens,
+                **self._extra(),
             )
-            out.append(resp.choices[0].message.content or "")
-        return out
+            self._record(resp)
+            return resp.choices[0].message.content or ""
+
+        return self._many(one, n)
 
 
-class OpenRouterBaseModel(OpenRouterChatModel):
+class OpenRouterBaseModel(_OpenAIBase):
+    """OpenRouter text completions for base models: the few-shot document prompt."""
+
     kind = "completion"
+    base_url = OPENROUTER_URL
+    key_env = "OPENROUTER_API_KEY"
 
-    def sample(
-        self, prompt: Prompt, *, k: int, temperature: float, item: Item, task: Task
-    ) -> list[str]:
-        out = []
-        for _ in range(k):
+    def generate(self, prompt: Prompt, n: int, temperature: float) -> list[str]:
+        def one() -> str:
             resp = self.client.completions.create(
                 model=self.name,
-                prompt=prompt.completion,
+                prompt=prompt.text,
                 temperature=temperature,
+                top_p=1.0,
                 max_tokens=prompt.max_tokens,
                 stop=list(prompt.stop) or None,
+                **self._extra(),
             )
-            out.append(resp.choices[0].text or "")
-        return out
+            self._record(resp)
+            return cut_at_stop(resp.choices[0].text or "", prompt.stop)[0]
+
+        return self._many(one, n)
