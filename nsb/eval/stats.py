@@ -1,7 +1,12 @@
 """Aggregation with clustered bootstrap CIs.
 
-Per task, every score is a mean over that task's items (normalized per item where the bounds
-are per item; per-task bounds are applied to the mean). Derived scores, per task:
+Per task, every score is normalized after averaging: (mean score - mean floor) / (mean ceiling
+- mean floor) over the task's items, clipped to [0, CLIP_HIGH] once, for the task (and once per
+bootstrap resample). Per-item bounds enter through their means; per-task bounds directly.
+Clipping each item first would be biased: with one sample an item scores 0 or 1, its floor is
+the chance rate f, and a miss clipped to 0 instead of -f/(1-f) lifts a random model to about f.
+Results without per-item raw scores and bounds (older runs) fall back to the mean of clipped
+item values. Derived scores, per task:
 
     be_crowd     = be_crowd.<primary strategy>          (temperature by default)
     be           = mean of be_crowd and be_one, over the ones the task has
@@ -39,7 +44,7 @@ from typing import Any
 
 import numpy as np
 
-from nsb.eval.normalize import CLIP_HIGH, usable_bounds
+from nsb.eval.normalize import CLIP_HIGH, MIN_SPAN, usable_bounds
 from nsb.eval.registry import SCORE_KEYS
 
 SCORE_NAMES = (
@@ -112,12 +117,24 @@ class TaskData:
         primary: str = "temperature",
         clusters: Sequence[str] | None = None,
         ids: Sequence[str] | None = None,
+        raw: Sequence[Mapping[str, float | None] | None] | None = None,
+        bounds: Sequence[Mapping[str, Sequence[float | None]] | None] | None = None,
     ) -> None:
         n = len(values)
         self.V = np.array(
             [[np.nan if v.get(k) is None else float(v[k]) for k in SCORE_KEYS] for v in values],
             dtype=float,
         ).reshape(n, len(SCORE_KEYS))
+        # per-item raw score and (floor, ceiling) where the bounds are per item
+        self.R, self.FL, self.CE = (np.full_like(self.V, np.nan) for _ in range(3))
+        for i in range(n):
+            r = (raw[i] if raw is not None else None) or {}
+            b = (bounds[i] if bounds is not None else None) or {}
+            for j, k in enumerate(SCORE_KEYS):
+                lo_hi = b.get(k)
+                if np.isnan(self.V[i, j]) or r.get(k) is None or not lo_hi or None in lo_hi:
+                    continue
+                self.R[i, j], self.FL[i, j], self.CE[i, j] = r[k], lo_hi[0], lo_hi[1]
         self.buckets = np.array(list(buckets), dtype=object)
         self.ids = np.array(list(ids) if ids is not None else [str(i) for i in range(n)], object)
         self.clusters = np.array(
@@ -139,12 +156,24 @@ class TaskData:
         self.N = np.zeros((len(uniq), len(SCORE_KEYS)))
         np.add.at(self.S, inv, np.where(mask, self.V, 0.0))
         np.add.at(self.N, inv, mask.astype(float))
+        # a column is normalized after averaging when every item in it has raw score and bounds
+        has = ~np.isnan(self.R)
+        self.ratio = np.array(
+            [
+                bool(mask[:, j].any()) and bool((has[:, j] == mask[:, j]).all())
+                for j in range(mask.shape[1])
+            ]
+        )
+        self.SR, self.SF, self.SC = (np.zeros_like(self.S) for _ in range(3))
+        for tot, m in ((self.SR, self.R), (self.SF, self.FL), (self.SC, self.CE)):
+            np.add.at(tot, inv, np.where(has, m, 0.0))
         kinds = np.array([c.split(":", 1)[0] for c in uniq], dtype=object)
         self.strata = [np.flatnonzero(kinds == k) for k in sorted(set(kinds))]
 
     def _replace(self, keep: np.ndarray) -> TaskData:
         out = TaskData.__new__(TaskData)
         out.V, out.buckets = self.V[keep], self.buckets[keep]
+        out.R, out.FL, out.CE = self.R[keep], self.FL[keep], self.CE[keep]
         out.ids, out.clusters = self.ids[keep], self.clusters[keep]
         out.task_bounds, out.primary = self.task_bounds, self.primary
         out._tables()
@@ -167,12 +196,21 @@ class TaskData:
         if W is None:
             W = np.ones((1, len(self.cluster_names)))
         with np.errstate(invalid="ignore", divide="ignore"):
-            means = (W @ self.S) / (W @ self.N)  # (B, keys); NaN where a column has no items
-        cols = {k: means[:, i] for i, k in enumerate(SCORE_KEYS)}
+            n = W @ self.N
+            means = (W @ self.S) / n  # (B, keys); NaN where a column has no items
+            mr, mf, mc = (W @ self.SR) / n, (W @ self.SF) / n, (W @ self.SC) / n
+            span = mc - mf
+            normed = np.where(span >= MIN_SPAN, (mr - mf) / span, np.nan)
+        normed = np.clip(normed, 0.0, CLIP_HIGH)  # NaN stays NaN
+        cols = {
+            k: (normed[:, i] if self.ratio[i] else means[:, i]) for i, k in enumerate(SCORE_KEYS)
+        }
         for key, (floor, ceiling) in self.task_bounds.items():  # per-task normalization
             col = "be_crowd.temperature" if key == "be_crowd" else key
             targets = [c for c in SCORE_KEYS if c == col or c.startswith(f"{key}.")]
             for c in targets:
+                if self.ratio[SCORE_KEYS.index(c)]:  # already normalized from per-item bounds
+                    continue
                 if not usable_bounds(floor, ceiling):  # no span: no normalized score, not 0/1.2
                     cols[c] = np.full_like(cols[c], np.nan)
                 else:
@@ -315,8 +353,8 @@ def align(a: TaskData, b: TaskData) -> tuple[TaskData, TaskData]:
     pa = a._replace(np.array([ia[x] for x in common], dtype=int))
     pb = b._replace(np.array([ib[x] for x in common], dtype=int))
     both = ~np.isnan(pa.V) & ~np.isnan(pb.V)
-    pa.V = np.where(both, pa.V, np.nan)
-    pb.V = np.where(both, pb.V, np.nan)
+    for t in (pa, pb):
+        t.V, t.R, t.FL, t.CE = (np.where(both, m, np.nan) for m in (t.V, t.R, t.FL, t.CE))
     pb.clusters = pa.clusters  # same items, same clusters
     pa._tables()
     pb._tables()

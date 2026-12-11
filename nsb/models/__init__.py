@@ -128,8 +128,10 @@ def swap_backend(spec: str, backend: str | None) -> str:
 
 
 def load_model(
-    spec: str, *, allow_paid: bool = False, options: dict[str, Any] | None = None
+    spec: str, *, allow_paid: bool = False, options: dict[str, Any] | None = None, **kw: Any
 ) -> ModelAdapter:
+    """The adapter for `spec`. Options come as `options=` (the harness) or as keywords
+    (legacy callers: `load_model(spec, allow_paid=True, effort="low")`)."""
     provider, name = parse_spec(spec)
     info = PROVIDERS[provider]
     if info.paid and not allow_paid:
@@ -145,7 +147,7 @@ def load_model(
             f"{spec}: backend module {mod_name} or one of its dependencies is not installed "
             f"({e.name}). See configs/models/README.md for install commands."
         ) from e
-    opts = dict(options or {})
+    opts = {**dict(options or {}), **kw}
     fixed = (set(info.kwargs) | {"allow_paid", "client"}) & set(opts)
     if fixed:
         raise ValueError(f"{spec}: options {sorted(fixed)} are fixed by the provider {provider!r}")
