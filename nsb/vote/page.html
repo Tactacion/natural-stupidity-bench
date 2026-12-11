@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NSB votes: which is better?</title>
+<style>
+  :root { --ink: #1d1d1f; --muted: #6b6b70; --line: #d9d9de; --bg: #fafafa; --pick: #2f6fde; --card: #fff; }
+  @media (prefers-color-scheme: dark) {
+    :root { --ink: #ececf0; --muted: #a0a0a8; --line: #3a3a40; --bg: #18181b; --pick: #6b9bf5; --card: #222226; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
+  header { display: flex; gap: 12px; align-items: center; padding: 12px 20px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 15px; margin: 0; font-weight: 600; }
+  header .progress { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+  main { max-width: 1100px; margin: 0 auto; padding: 20px; }
+  .context { white-space: pre-wrap; color: var(--muted); margin: 0 0 16px; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 760px) { .pair { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; min-height: 160px; }
+  .card h2 { font-size: 13px; margin: 0 0 8px; color: var(--muted); font-weight: 600; letter-spacing: .04em; }
+  .card pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; max-height: 420px; overflow: auto; }
+  .card svg { width: 100%; max-width: 320px; aspect-ratio: 1; display: block; margin: 0 auto; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+  .q { margin-top: 18px; display: grid; grid-template-columns: 170px 1fr; gap: 8px 12px; align-items: center; }
+  .q .label { font-weight: 600; }
+  .q .hint { grid-column: 2; color: var(--muted); font-size: 13px; margin-top: -6px; }
+  .opts { display: flex; gap: 8px; }
+  .opts button { flex: 1; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); font: inherit; cursor: pointer; }
+  .opts button[aria-pressed="true"] { border-color: var(--pick); box-shadow: inset 0 0 0 1px var(--pick); color: var(--pick); font-weight: 600; }
+  .opts button:focus-visible, #submit:focus-visible, input:focus-visible { outline: 2px solid var(--pick); outline-offset: 2px; }
+  .row { display: flex; gap: 10px; align-items: center; margin-top: 16px; }
+  #note { flex: 1; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); font: inherit; }
+  #submit, .start { padding: 9px 18px; border-radius: 8px; border: 1px solid var(--pick); background: var(--pick); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+  #submit:disabled { opacity: .45; cursor: not-allowed; }
+  .muted { color: var(--muted); }
+  #name-form { max-width: 420px; margin: 60px auto; }
+  #name-form input { width: 100%; padding: 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; background: var(--card); color: var(--ink); }
+  kbd { font: 12px ui-monospace, monospace; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Which result is better?</h1>
+  <span id="who" class="muted"></span>
+  <span class="progress" id="progress"></span>
+</header>
+<main>
+  <form id="name-form" hidden>
+    <p>Enter a name or nickname so your votes can be counted per person. You'll see two results for the same task. Neither one's origin is shown.</p>
+    <input id="name" autocomplete="off" placeholder="Your name" required maxlength="64">
+    <div class="row"><button id="start" type="submit" class="start">Start voting</button></div>
+  </form>
+
+  <section id="vote" hidden>
+    <p class="context" id="context"></p>
+    <div class="pair">
+      <div class="card"><h2>A</h2><div id="left"></div></div>
+      <div class="card"><h2>B</h2><div id="right"></div></div>
+    </div>
+    <div class="q" role="group" aria-labelledby="q-useful">
+      <div class="label" id="q-useful">More useful</div>
+      <div class="opts" data-q="useful">
+        <button type="button" data-v="left">A <kbd>1</kbd></button>
+        <button type="button" data-v="tie">Same <kbd>2</kbd></button>
+        <button type="button" data-v="right">B <kbd>3</kbd></button>
+      </div>
+      <div class="hint">Which does a better job of the task?</div>
+      <div class="label" id="q-surprising">More surprising</div>
+      <div class="opts" data-q="surprising">
+        <button type="button" data-v="left">A <kbd>7</kbd></button>
+        <button type="button" data-v="tie">Same <kbd>8</kbd></button>
+        <button type="button" data-v="right">B <kbd>9</kbd></button>
+      </div>
+      <div class="hint">Which one would you not have thought of?</div>
+    </div>
+    <div class="row">
+      <input id="note" placeholder="Optional note" maxlength="500">
+      <button id="submit" disabled>Submit <kbd style="border-color:#fff8">Enter</kbd></button>
+    </div>
+  </section>
+
+  <section id="done" hidden><p>That's every pair. Thank you!</p></section>
+  <p id="error" class="muted" role="alert"></p>
+</main>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  let voter = localStorage.getItem("nsb-voter") || "";
+  let token = null;
+  const answers = { useful: null, surprising: null };
+
+  function svgFor(strokes) {
+    const NS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", "0 0 256 256");
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "drawing");
+    for (const s of strokes || []) {
+      const xs = s[0] || [], ys = s[1] || [];
+      const pts = xs.map((x, i) => `${Number(x)},${Number(ys[i])}`).join(" ");
+      const el = document.createElementNS(NS, xs.length > 1 ? "polyline" : "circle");
+      if (xs.length > 1) el.setAttribute("points", pts);
+      else { el.setAttribute("cx", Number(xs[0])); el.setAttribute("cy", Number(ys[0])); el.setAttribute("r", 2); }
+      el.setAttribute("fill", "none"); el.setAttribute("stroke", "#111"); el.setAttribute("stroke-width", "3");
+      el.setAttribute("stroke-linecap", "round"); el.setAttribute("stroke-linejoin", "round");
+      svg.appendChild(el);
+    }
+    return svg;
+  }
+
+  function show(el, side) {
+    el.replaceChildren();
+    if (side.kind === "strokes") { el.appendChild(svgFor(side.content)); return; }
+    const pre = document.createElement("pre");
+    pre.textContent = String(side.content);   // untrusted model text: never innerHTML
+    el.appendChild(pre);
+  }
+
+  function setProgress(p) { if (p) $("progress").textContent = `${p.done} / ${p.total} pairs`; }
+
+  function reset() {
+    answers.useful = answers.surprising = null;
+    document.querySelectorAll(".opts button").forEach((b) => b.setAttribute("aria-pressed", "false"));
+    $("note").value = "";
+    $("submit").disabled = true;
+  }
+
+  async function next() {
+    $("error").textContent = "";
+    const r = await fetch(`/api/next?voter=${encodeURIComponent(voter)}`);
+    const data = await r.json();
+    if (!r.ok) { $("error").textContent = data.error || "error"; return; }
+    setProgress(data.progress);
+    if (data.done) { $("vote").hidden = true; $("done").hidden = false; return; }
+    token = data.token;
+    $("context").textContent = data.context || "";
+    show($("left"), data.left);
+    show($("right"), data.right);
+    reset();
+    $("vote").hidden = false;
+    window.scrollTo(0, 0);
+  }
+
+  function pick(q, v) {
+    answers[q] = v;
+    document.querySelectorAll(`.opts[data-q="${q}"] button`).forEach((b) =>
+      b.setAttribute("aria-pressed", String(b.dataset.v === v)));
+    $("submit").disabled = !(answers.useful && answers.surprising);
+  }
+
+  async function submit() {
+    if (!token || !answers.useful || !answers.surprising) return;
+    $("submit").disabled = true;
+    const r = await fetch("/api/vote", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token, useful: answers.useful, surprising: answers.surprising, note: $("note").value }) });
+    const data = await r.json();
+    if (!r.ok) { $("error").textContent = data.error || "error"; $("submit").disabled = false; return; }
+    token = null;
+    next();
+  }
+
+  document.querySelectorAll(".opts").forEach((g) =>
+    g.addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) pick(g.dataset.q, b.dataset.v); }));
+  $("submit").addEventListener("click", submit);
+  document.addEventListener("keydown", (e) => {
+    if ($("vote").hidden || e.target === $("note")) { if (e.key === "Enter" && e.target === $("note")) submit(); return; }
+    const map = { "1": ["useful", "left"], "2": ["useful", "tie"], "3": ["useful", "right"],
+                  "7": ["surprising", "left"], "8": ["surprising", "tie"], "9": ["surprising", "right"] };
+    if (map[e.key]) pick(...map[e.key]);
+    if (e.key === "Enter") submit();
+  });
+
+  function start() {
+    $("who").textContent = voter ? `Voting as ${voter}` : "";
+    if (!voter) { $("name-form").hidden = false; $("name").focus(); return; }
+    $("name-form").hidden = true;
+    next();
+  }
+  $("name-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    voter = $("name").value.trim();
+    if (voter) { localStorage.setItem("nsb-voter", voter); start(); }
+  });
+  start();
+})();
+</script>
+</body>
+</html>
