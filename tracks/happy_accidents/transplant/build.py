@@ -26,7 +26,7 @@ source field. The source of every accident is logged in sources.jsonl next to th
 the vote server (nsb/vote) never reads; join it in only at analysis time
 (`python -m nsb.vote.fit --join tracks/happy_accidents/transplant/sources.jsonl --by source`).
 
-Usage:  uv run python tracks/happy_accidents/transplant/build.py [--track1 data/processed/public]
+Usage:  uv run python tracks/happy_accidents/transplant/build.py [--track1 pool/public]
 """
 
 from __future__ import annotations
@@ -456,9 +456,7 @@ def build(track1_root: Path, out_dir: Path, areas: tuple[str, ...] = AREAS) -> d
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument(
-        "--track1", type=Path, default=paths.PUBLIC, help="Track 1 processed/public root"
-    )
+    ap.add_argument("--track1", type=Path, default=paths.PUBLIC, help="Track 1 pool/public root")
     ap.add_argument("--out", type=Path, default=HERE)
     args = ap.parse_args(argv)
     try:
