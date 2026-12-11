@@ -23,6 +23,8 @@ dependencies = [
 draw = ["torch>=2.3"]
 # Local open models (base vs instruct) on Apple Silicon.
 local = ["mlx-lm>=0.20"]
+# Maia-3 human-move engine (AGPL-3.0, weights from Hugging Face), pinned commit.
+maia = ["maia3 @ git+https://github.com/CSSLab/maia3@1e13597c42d4858b7cfd7cfdae01e297263364b2"]
 # Paid API adapters. Never called unless `--allow-paid` is passed.
 api = ["anthropic>=1.0", "openai>=1.40"]
 
@@ -35,6 +37,9 @@ dev = ["ruff>=0.6", "pytest>=8.0", "pre-commit>=3.7"]
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.metadata]
+allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["nsb"]
@@ -49,3 +54,12 @@ ignore = ["RUF001", "RUF002", "RUF003"]  # emoji / unicode in Wordle feedback st
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.uv]
+# maia3 depends on the legacy "python-chess" name, whose 1.2.0 release overwrites the modern
+# `chess` package. 1.999 is the official transitional release that just depends on `chess`.
+override-dependencies = ["python-chess==1.999"]
+
+[tool.ruff.lint.per-file-ignores]
+# report writers build long markdown lines
+"nsb/curate/*.py" = ["E501"]
