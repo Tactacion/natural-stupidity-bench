@@ -27,7 +27,15 @@ from typing import Any
 from nsb import paths
 from nsb.eval.cache import NullCache, SampleCache, SampleKey
 from nsb.eval.cost import CostEstimate, actual_usd
-from nsb.eval.normalize import NORM_VERSION, Bounds, compute_bounds, normalize, unclipped
+from nsb.eval.normalize import (
+    NORM_VERSION,
+    Bounds,
+    compute_bounds,
+    normalize,
+    task_fingerprint,
+    unclipped,
+    usable_bounds,
+)
 from nsb.eval.prompting import ExemplarPool, answer_continuation, build_prompt
 from nsb.eval.registry import CROWD_STRATEGIES, MODES, SCORE_KEYS, Mode, Persona, TaskSpec
 from nsb.eval.stats import TaskData, summarize_with_buckets
@@ -129,6 +137,7 @@ class TaskPlan:
     keys: tuple[str, ...]
     warnings: list[str]
     persona_info: dict[str, Any] | None = None
+    fingerprint: str = ""  # task code + data the cached bounds depend on
 
 
 def slug(s: str) -> str:
@@ -207,7 +216,14 @@ def plan_task(spec: TaskSpec, cfg: RunConfig) -> TaskPlan:
             p, shots = prompt_for(it, mode)
             units.append(Unit(it, mode, mode, p, shots, n))
     keys = tuple(k for k in SCORE_KEYS if any(u.key == k for u in units))
-    return TaskPlan(spec, items, threshold, units, keys, warnings, persona_info)
+    for mode, (lo, hi) in (spec.task_floor_ceiling or {}).items():
+        if not usable_bounds(lo, hi):
+            warnings.append(
+                f"{spec.name}: task_floor_ceiling[{mode}] = ({lo}, {hi}) has no usable span; "
+                f"normalized {mode} scores are left empty"
+            )
+    fp = task_fingerprint(spec)
+    return TaskPlan(spec, items, threshold, units, keys, warnings, persona_info, fp)
 
 
 def runnable(u: Unit, kind: Kind) -> bool:
@@ -272,10 +288,12 @@ def _item_hash(item: Item) -> str:
     return hashlib.sha256(item.model_dump_json().encode()).hexdigest()[:12]
 
 
-def get_bounds(spec: TaskSpec, item: Item, mode: Mode, k: int, cfg: RunConfig, cache) -> Bounds:
+def get_bounds(
+    spec: TaskSpec, item: Item, mode: Mode, k: int, cfg: RunConfig, cache, fingerprint: str = ""
+) -> Bounds:
     key = (
-        f"bounds|v{NORM_VERSION}|{spec.name}|{item.id}|{_item_hash(item)}|{mode}|{k}|"
-        f"{cfg.norm_reps}"
+        f"bounds|v{NORM_VERSION}|{spec.name}|{fingerprint}|{item.id}|{_item_hash(item)}|{mode}|"
+        f"{k}|{cfg.norm_reps}"
     )
     hit = cache.get_json(key)
     if hit is not None:
@@ -418,7 +436,8 @@ def evaluate(
             for key in plan.keys
         },
         "task_bounds": {k: list(v) for k, v in task_bounds.items()},
-        "flags": _flags(rows, scores),
+        "bounds_fingerprint": plan.fingerprint,
+        "flags": _flags(rows, scores, task_bounds),
         "metrics": {
             key: _mean_metrics([r["detail"][key]["metrics"] for r in rows if key in r["detail"]])
             for key in plan.keys
@@ -490,7 +509,7 @@ def _score_item(spec, it: Item, plan, samples, personas_used, logliks, task_boun
         if mode in task_bounds:  # normalized at the task level, after averaging
             row["value"][key] = s.score
             continue
-        b = get_bounds(spec, it, mode, len(texts), cfg, cache)
+        b = get_bounds(spec, it, mode, len(texts), cfg, cache, plan.fingerprint)
         row["bounds"][key] = [b.floor, b.ceiling]
         nv = normalize(s.score, b.floor, b.ceiling)
         row["norm"][key] = nv
@@ -505,7 +524,11 @@ def _score_item(spec, it: Item, plan, samples, personas_used, logliks, task_boun
     return row
 
 
-def _flags(rows: list[dict[str, Any]], scores: dict[str, Any]) -> dict[str, Any]:
+def _flags(
+    rows: list[dict[str, Any]],
+    scores: dict[str, Any],
+    task_bounds: Mapping[str, Sequence[float]] | None = None,
+) -> dict[str, Any]:
     out: dict[str, Any] = {"above_ceiling": {}, "no_bounds": {}, "notes": []}
     for r in rows:
         for f in r["flags"]:
@@ -513,6 +536,15 @@ def _flags(rows: list[dict[str, Any]], scores: dict[str, Any]) -> dict[str, Any]
             note = f.get("note")
             if note and note not in out["notes"]:
                 out["notes"].append(note)
+    for mode, (lo, hi) in (task_bounds or {}).items():
+        if usable_bounds(lo, hi):
+            continue
+        for key in SCORE_KEYS:
+            if key.split(".")[0] == mode:
+                n = sum(1 for r in rows if r["value"].get(key) is not None)
+                if n:
+                    out["no_bounds"][key] = out["no_bounds"].get(key, 0) + n
+        out["notes"].append(f"task_floor_ceiling[{mode}] = ({lo}, {hi}) has no usable span")
     for name, e in scores["all"].items():
         if e["value"] is not None and e["value"] > 1.0:
             out["notes"].append(f"{name} is above the human ceiling ({e['value']:.3f})")

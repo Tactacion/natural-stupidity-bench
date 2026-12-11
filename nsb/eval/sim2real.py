@@ -54,10 +54,16 @@ class PaperRow:
     usi: dict[str, float | None]
 
 
-def _float(x: str | None) -> float | None:
-    if x is None or not str(x).strip():
+NA_TOKENS = frozenset({"", "na", "n/a", "nan", "none", "null", "-", "–", "—"})
+
+
+def _float(x: str | None, where: str = "") -> float | None:
+    if x is None or str(x).strip().lower() in NA_TOKENS:
         return None
-    v = float(x)
+    try:
+        v = float(str(x).strip())
+    except ValueError:
+        raise ValueError(f"{where}: {x!r} is not a number (leave the cell empty or NA)") from None
     return v if math.isfinite(v) else None
 
 
@@ -73,8 +79,11 @@ def load_csv(path: Path) -> list[PaperRow]:
                 f"found {reader.fieldnames}"
             )
         rows = [
-            PaperRow(r[name_col].strip(), {c: _float(r[cols[c]]) for c in USI_COLUMNS})
-            for r in reader
+            PaperRow(
+                r[name_col].strip(),
+                {c: _float(r[cols[c]], f"{path.name} line {n}, {c}") for c in USI_COLUMNS},
+            )
+            for n, r in enumerate(reader, start=2)
             if (r.get(name_col) or "").strip()
         ]
     names = [r.name for r in rows]
