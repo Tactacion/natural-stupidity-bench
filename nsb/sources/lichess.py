@@ -1,7 +1,8 @@
 """Lichess open database (CC0) -> chess_rapid, chess_blitz (Be-One) and chess_openings.
 
-Download: a capped byte-range prefix (600 MB) of two monthly dumps. 2026-10 feeds dev and
-test_public; 2026-11 (the latest month) feeds test_private only.
+Download: 2026-10 (dev and test_public) uses a capped byte-range prefix (600 MB, the first ~20
+hours of the month). 2026-11 (the latest month, test_private only) is sampled across the whole
+month by nsb.sources.lichess_stream (byte-range segments; the file is never stored).
 
 Game filters:
 * rated, standard start position, normal or time-forfeit termination, clock annotations present
@@ -297,6 +298,36 @@ def _count_opening(md: MonthData, sans, clocks, base, sides) -> None:
         board.push(move)
 
 
+STREAMED = {"2026-11"}  # sampled across the whole month by nsb.sources.lichess_stream
+
+
+def _month_data(month: str) -> MonthData:
+    if month not in STREAMED:
+        return _scan_cached(month)
+    from nsb.sources import lichess_stream
+
+    p = lichess_stream.stream_path(month)
+    if not p.exists():
+        raise FileNotFoundError(f"run `python -m nsb.sources.lichess_stream {month}` first")
+    return pickle.loads(p.read_bytes())
+
+
+def _coverage(month: str) -> str:
+    """How the month was read, for provenance notes."""
+    if month in STREAMED:
+        from nsb.sources import lichess_stream
+
+        sp = lichess_stream.stream_path(month).with_suffix(".json")
+        if sp.exists():
+            s = json.loads(sp.read_text())
+            return (
+                f"{s['segments']} byte-range segments of {s['segment_bytes'] // 10**6} MB "
+                f"spread over the whole month, {s['bytes_read'] / 1e9:.1f} of "
+                f"{s['file_bytes'] / 1e9:.1f} GB read"
+            )
+    return f"first {PREFIX_BYTES // 10**6} MB, i.e. the first ~20 hours of the month"
+
+
 def _scan_cached(month: str) -> MonthData:
     p = paths.interim_dir("lichess") / f"scan_v2_{month}.pkl"
     if p.exists():
@@ -537,7 +568,7 @@ def _make_step(task, g: GameRec, ply, board, mv, role, lab, sf_version) -> Item:
             license=LICENSE,
             original_id=f"{g.game_id}#ply{ply}",
             redistributable=True,
-            notes=f"lichess_db_standard_rated_{g.month}.pgn.zst (first {PREFIX_BYTES // 10**6} MB)",
+            notes=f"lichess_db_standard_rated_{g.month}.pgn.zst ({_coverage(g.month)})",
         ),
         meta={
             "month": g.month,
@@ -661,8 +692,8 @@ def _opening_items(months: dict[str, MonthData], sf_version: str) -> list[Item]:
                     license=LICENSE,
                     original_id=f"{month}|{pk}|{band_label(BANDS[b])}",
                     redistributable=True,
-                    notes=f"move counts over {n} rapid/classical games, first "
-                    f"{PREFIX_BYTES // 10**6} MB of the {month} dump",
+                    notes=f"move counts over {n} rapid/classical games of the {month} dump "
+                    f"({_coverage(month)})",
                 ),
                 meta={
                     "month": month,
@@ -683,7 +714,7 @@ def build(limit: int = 0) -> dict[str, list[Item]]:
     months = {}
     for m in MONTHS:
         print(f"[chess] scanning {m} ...", flush=True)
-        months[m] = _scan_cached(m)
+        months[m] = _month_data(m)
         print(f"  games={months[m].n_games} eligible={dict(months[m].n_eligible)}", flush=True)
     out = _be_one_items(months, sf)
     out["chess_openings"] = _opening_items(months, sf)
