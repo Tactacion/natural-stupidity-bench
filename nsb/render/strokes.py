@@ -100,6 +100,16 @@ def resample(points: np.ndarray, spacing: float = 1.0) -> np.ndarray:
     return np.column_stack([np.interp(t, cum, p[:, 0]), np.interp(t, cum, p[:, 1])])
 
 
+def simplify(strokes: Strokes, eps: float = RDP_EPS) -> Strokes:
+    """Google's resample (1 px) + round + RDP(eps), in place: no re-anchoring or rescaling.
+    Used for Be-One continuations, which must stay in the prefix's coordinate frame."""
+    out: Strokes = []
+    for s in strokes:
+        q = _dedupe(np.clip(np.rint(resample(np.asarray(s, float).reshape(-1, 2))), 0, MAX_COORD))
+        out.append((rdp(q, eps) if eps > 0 else q).astype(np.int16))
+    return out
+
+
 def normalize(strokes: Strokes, eps: float = RDP_EPS) -> Strokes:
     """Google's simplification, step for step: align to the top-left, scale uniformly so the
     larger side spans 0..255, resample at 1-pixel spacing, round, then RDP(eps).
