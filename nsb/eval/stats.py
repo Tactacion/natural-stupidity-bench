@@ -1,4 +1,4 @@
-"""Aggregation with bootstrap CIs.
+"""Aggregation with clustered bootstrap CIs.
 
 Per task, every score is a mean over that task's items (normalized per item where the bounds
 are per item; per-task bounds are applied to the mean). Derived scores, per task:
@@ -11,9 +11,22 @@ are per item; per-task bounds are applied to the mean). Derived scores, per task
     crowd_delta  = be_crowd.personas - be_crowd.temperature
 
 Across tasks every task weighs the same: each score is the mean of the task-level scores over
-the tasks that have it. 95% CIs come from a bootstrap over items (1,000 resamples by default);
-for cross-task scores, items are resampled within each task (stratified), so the CI reflects
-item sampling in every task at once.
+the tasks that have it.
+
+Uncertainty (Miller 2024, "Adding Error Bars to Evals", Sec. 2.2): the unit of resampling is the
+cluster, never the individual sample. An item is its own cluster, except Be-One items, whose
+steps come from one episode (a game, a player's night) and are clustered by episode, or by
+person with cluster_by="person". 95% CIs are percentile intervals from a cluster bootstrap
+(1,000 resamples by default), stratified by task and, within a task, by cluster kind (single
+items vs episodes), so a resample keeps every task's shape. No CLT intervals: tasks have a few
+dozen items. Every score also reports the items and clusters it rests on. Caveat (Bowyer et al.
+2025, Sec. 3): percentile bootstrap intervals still under-cover at small n; read them as a
+lower bound on the uncertainty. With few clusters (a Be-One task built from a handful of games)
+it gets worse, so every score whose clusters number fewer than MIN_CLUSTERS is flagged
+`few_clusters`: its interval should not be trusted.
+
+Paired comparisons (`summarize_paired`, Miller 2024 Sec. 4) reuse the same cluster draws for
+both models on the items they share, so the CI is on the item-level difference.
 """
 
 from __future__ import annotations
@@ -39,6 +52,35 @@ SCORE_NAMES = (
     "range",
 )
 BUCKETS = ("low", "high")
+CLUSTER_BY = ("episode", "person", "item")
+MIN_CLUSTERS = 10  # below this, a percentile cluster bootstrap is unreliable (flagged)
+
+
+def cluster_id(item_id: str, episode: str | None, person: str | None, by: str = "episode") -> str:
+    """The resampling unit of one item. Prefixes keep kinds apart (they are separate strata)."""
+    if by not in CLUSTER_BY:
+        raise ValueError(f"cluster_by must be one of {CLUSTER_BY}")
+    if by == "person" and person:
+        return f"person:{person}"
+    if by in ("episode", "person") and episode:
+        return f"episode:{episode}"
+    return f"item:{item_id}"
+
+
+def score_keys(name: str, primary: str) -> tuple[str, ...]:
+    """The per-item columns a score is computed from (for its item and cluster counts)."""
+    crowd = f"be_crowd.{primary}"
+    return {
+        "nsb": (crowd, "be_one"),
+        "know": ("know",),
+        "be_crowd.temperature": ("be_crowd.temperature",),
+        "be_crowd.personas": ("be_crowd.personas",),
+        "crowd_delta": ("be_crowd.temperature", "be_crowd.personas"),
+        "be_one": ("be_one",),
+        "excel": ("excel",),
+        "know_be_gap": ("know", crowd, "be_one"),
+        "range": (crowd, "be_one", "excel"),
+    }[name]
 
 
 def harmonic_mean(a, b):
@@ -65,31 +107,64 @@ class TaskData:
         buckets: Sequence[str],
         task_bounds: Mapping[str, Sequence[float]] | None = None,
         primary: str = "temperature",
+        clusters: Sequence[str] | None = None,
+        ids: Sequence[str] | None = None,
     ) -> None:
+        n = len(values)
         self.V = np.array(
             [[np.nan if v.get(k) is None else float(v[k]) for k in SCORE_KEYS] for v in values],
             dtype=float,
-        ).reshape(len(values), len(SCORE_KEYS))
+        ).reshape(n, len(SCORE_KEYS))
         self.buckets = np.array(list(buckets), dtype=object)
+        self.ids = np.array(list(ids) if ids is not None else [str(i) for i in range(n)], object)
+        self.clusters = np.array(
+            list(clusters) if clusters is not None else [f"item:{i}" for i in self.ids], object
+        )
         self.task_bounds = {k: tuple(v) for k, v in (task_bounds or {}).items()}
         self.primary = primary
+        self._tables()
 
-    def subset(self, bucket: str) -> TaskData:
+    def _tables(self) -> None:
+        """Per-cluster sums and counts of every column, and the cluster strata."""
+        if len(self.V):
+            uniq, inv = np.unique(self.clusters.astype(str), return_inverse=True)
+        else:
+            uniq, inv = np.array([], dtype=str), np.array([], dtype=int)
+        self.cluster_names = uniq
+        mask = ~np.isnan(self.V)
+        self.S = np.zeros((len(uniq), len(SCORE_KEYS)))
+        self.N = np.zeros((len(uniq), len(SCORE_KEYS)))
+        np.add.at(self.S, inv, np.where(mask, self.V, 0.0))
+        np.add.at(self.N, inv, mask.astype(float))
+        kinds = np.array([c.split(":", 1)[0] for c in uniq], dtype=object)
+        self.strata = [np.flatnonzero(kinds == k) for k in sorted(set(kinds))]
+
+    def _replace(self, keep: np.ndarray) -> TaskData:
         out = TaskData.__new__(TaskData)
-        mask = self.buckets == bucket
-        out.V, out.buckets = self.V[mask], self.buckets[mask]
+        out.V, out.buckets = self.V[keep], self.buckets[keep]
+        out.ids, out.clusters = self.ids[keep], self.clusters[keep]
         out.task_bounds, out.primary = self.task_bounds, self.primary
+        out._tables()
         return out
 
-    def scores(self, idx: np.ndarray | None = None) -> dict[str, np.ndarray]:
-        """Score arrays of shape (B,) for B index rows (idx: B x n), or (1,) for the point."""
-        n = len(self.V)
-        if idx is None:
-            idx = np.arange(n)[None, :]
-        if n == 0:
-            means = np.full((idx.shape[0], len(SCORE_KEYS)), np.nan)
-        else:
-            means = _nanmean(self.V[idx], axis=1)  # (B, keys)
+    def subset(self, bucket: str) -> TaskData:
+        return self._replace(self.buckets == bucket)
+
+    def weights(self, rng: np.random.Generator, n_boot: int) -> np.ndarray:
+        """(n_boot, n_clusters) draw counts: clusters resampled with replacement per stratum."""
+        W = np.zeros((n_boot, len(self.cluster_names)))
+        rows = np.arange(n_boot)[:, None]
+        for members in self.strata:
+            draws = members[rng.integers(0, len(members), size=(n_boot, len(members)))]
+            np.add.at(W, (rows, draws), 1.0)
+        return W
+
+    def scores(self, W: np.ndarray | None = None) -> dict[str, np.ndarray]:
+        """Score arrays of shape (B,) for B cluster-weight rows, or (1,) for the point."""
+        if W is None:
+            W = np.ones((1, len(self.cluster_names)))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            means = (W @ self.S) / (W @ self.N)  # (B, keys); NaN where a column has no items
         cols = {k: means[:, i] for i, k in enumerate(SCORE_KEYS)}
         for key, (floor, ceiling) in self.task_bounds.items():  # per-task normalization
             col = "be_crowd.temperature" if key == "be_crowd" else key
@@ -113,13 +188,47 @@ class TaskData:
             "range": harmonic_mean(be, cols["excel"]),
         }
 
+    def counts(self, name: str) -> tuple[int, int]:
+        """(items, clusters) that a score rests on in this task."""
+        idx = [SCORE_KEYS.index(k) for k in score_keys(name, self.primary)]
+        if not len(self.V):
+            return 0, 0
+        has = ~np.all(np.isnan(self.V[:, idx]), axis=1)
+        return int(has.sum()), len(set(self.clusters[has]))
 
-def _summ(point: dict[str, np.ndarray], boot: dict[str, np.ndarray] | None) -> dict[str, Any]:
+
+def _counts(tasks: Sequence[TaskData], point_parts: Sequence[Mapping[str, np.ndarray]]):
+    out = {}
+    for name in SCORE_NAMES:
+        items = clusters = n_tasks = 0
+        for t, p in zip(tasks, point_parts, strict=True):
+            if np.isnan(p[name][0]):
+                continue
+            i, c = t.counts(name)
+            items, clusters, n_tasks = items + i, clusters + c, n_tasks + 1
+        out[name] = (items, clusters, n_tasks)
+    return out
+
+
+def _summ(
+    point: dict[str, np.ndarray],
+    boot: dict[str, np.ndarray] | None,
+    counts: Mapping[str, tuple[int, int, int]] | None = None,
+) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for name in SCORE_NAMES:
         v = float(point[name][0])
-        entry: dict[str, Any] = {"value": None if np.isnan(v) else v, "ci": None}
-        if boot is not None and not np.isnan(v):
+        n_items, n_clusters, n_tasks = (counts or {}).get(name, (0, 0, 0))
+        missing = np.isnan(v)
+        entry: dict[str, Any] = {
+            "value": None if missing else v,
+            "ci": None,
+            "n_items": 0 if missing else n_items,
+            "n_clusters": 0 if missing else n_clusters,
+            "n_tasks": 0 if missing else n_tasks,
+            "few_clusters": (not missing) and n_clusters < MIN_CLUSTERS,
+        }
+        if boot is not None and not missing:
             b = boot[name][~np.isnan(boot[name])]
             if len(b):
                 entry["ci"] = [float(np.percentile(b, 2.5)), float(np.percentile(b, 97.5))]
@@ -127,34 +236,80 @@ def _summ(point: dict[str, np.ndarray], boot: dict[str, np.ndarray] | None) -> d
     return out
 
 
+def _macro(parts: Sequence[Mapping[str, np.ndarray]]) -> dict[str, np.ndarray]:
+    return {name: _nanmean(np.stack([p[name] for p in parts]), axis=0) for name in SCORE_NAMES}
+
+
 def summarize_tasks(
     tasks: Sequence[TaskData], *, n_boot: int = 1000, seed: int = 0
 ) -> dict[str, Any]:
-    """Macro-average over tasks with a stratified bootstrap. One task = that task's scores."""
+    """Macro-average over tasks with a cluster bootstrap stratified by task."""
+    if not tasks:
+        return _summ({n: np.array([np.nan]) for n in SCORE_NAMES}, None)
     rng = np.random.default_rng(seed)
     point_parts = [t.scores() for t in tasks]
-    point = {
-        name: _nanmean(np.stack([p[name] for p in point_parts]), axis=0) for name in SCORE_NAMES
-    }
+    point = _macro(point_parts)
     boot = None
     if n_boot and any(len(t.V) for t in tasks):
-        parts = []
-        for t in tasks:
-            n = len(t.V)
-            idx = rng.integers(0, n, size=(n_boot, n)) if n else np.zeros((n_boot, 0), int)
-            parts.append(t.scores(idx))
-        boot = {name: _nanmean(np.stack([p[name] for p in parts]), axis=0) for name in SCORE_NAMES}
-    return _summ(point, boot)
+        boot = _macro([t.scores(t.weights(rng, n_boot)) for t in tasks])
+    return _summ(point, boot, _counts(tasks, point_parts))
 
 
 def summarize_with_buckets(tasks: Sequence[TaskData], *, n_boot: int = 1000, seed: int = 0):
     """{'all': ..., 'low': ..., 'high': ...} each a summarize_tasks() result."""
     out = {"all": summarize_tasks(tasks, n_boot=n_boot, seed=seed)}
     for b in BUCKETS:
-        subs = [t.subset(b) for t in tasks]
-        out[b] = (
-            summarize_tasks([s for s in subs if len(s.V)], n_boot=n_boot, seed=seed)
-            if any(len(s.V) for s in subs)
-            else _summ({n: np.array([np.nan]) for n in SCORE_NAMES}, None)
-        )
+        subs = [s for s in (t.subset(b) for t in tasks) if len(s.V)]
+        out[b] = summarize_tasks(subs, n_boot=n_boot, seed=seed)
+    return out
+
+
+# ---- paired comparisons ----------------------------------------------------------------------
+
+
+def align(a: TaskData, b: TaskData) -> tuple[TaskData, TaskData]:
+    """Both models on the items they share, in one order, each column masked to where both
+    have a value: the item-level pairing a paired difference needs."""
+    common = sorted(set(a.ids) & set(b.ids))
+    ia = {x: i for i, x in enumerate(a.ids)}
+    ib = {x: i for i, x in enumerate(b.ids)}
+    pa = a._replace(np.array([ia[x] for x in common], dtype=int))
+    pb = b._replace(np.array([ib[x] for x in common], dtype=int))
+    both = ~np.isnan(pa.V) & ~np.isnan(pb.V)
+    pa.V = np.where(both, pa.V, np.nan)
+    pb.V = np.where(both, pb.V, np.nan)
+    pb.clusters = pa.clusters  # same items, same clusters
+    pa._tables()
+    pb._tables()
+    return pa, pb
+
+
+def summarize_paired(
+    pairs: Sequence[tuple[TaskData, TaskData]], *, n_boot: int = 1000, seed: int = 0
+) -> dict[str, Any]:
+    """A − B on shared items: per task, then the mean over tasks both have, with one set of
+    cluster draws per task shared by both models. Adds p_a_better: share of resamples > 0."""
+    rng = np.random.default_rng(seed)
+    aligned = [p for p in (align(a, b) for a, b in pairs) if len(p[0].V)]
+    if not aligned:
+        return _summ({n: np.array([np.nan]) for n in SCORE_NAMES}, None)
+    diffs = []
+    for a, b in aligned:
+        sa, sb = a.scores(), b.scores()
+        diffs.append({n: sa[n] - sb[n] for n in SCORE_NAMES})
+    boot = None
+    if n_boot:
+        parts = []
+        for a, b in aligned:
+            W = a.weights(rng, n_boot)
+            sa, sb = a.scores(W), b.scores(W)
+            parts.append({n: sa[n] - sb[n] for n in SCORE_NAMES})
+        boot = _macro(parts)
+    out = _summ(_macro(diffs), boot, _counts([a for a, _ in aligned], diffs))
+    for name in SCORE_NAMES:
+        e = out[name]
+        e["p_a_better"] = None
+        if boot is not None and e["value"] is not None:
+            bs = boot[name][~np.isnan(boot[name])]
+            e["p_a_better"] = float(np.mean(bs > 0)) if len(bs) else None
     return out
