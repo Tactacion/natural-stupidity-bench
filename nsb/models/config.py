@@ -23,6 +23,9 @@ from nsb.models import parse_spec, provider_info
 
 CONFIG_DIR = paths.ROOT / "configs" / "models"
 PRICES_FILE = CONFIG_DIR / "prices.yaml"
+ENTRY_KEYS = frozenset({"spec", "label", "family", "variant", "options", "notes"})
+# extra keys of validation lists (sim2real_31.yaml): which paper model an entry stands for
+MAPPING_KEYS = frozenset({"paper_name", "match", "match_note", "usi_overall", "usi_v2"})
 
 
 @dataclass(frozen=True)
@@ -86,15 +89,25 @@ def load_model_file(path: str | Path) -> tuple[list[ModelEntry], dict[str, Any]]
     if not isinstance(raw, list):
         raise ValueError(f"{p}: `models` must be a list")
     entries: list[ModelEntry] = []
+    skipped: list[str] = []
     for i, m in enumerate(raw):
         if isinstance(m, str):
             m = {"spec": m}
-        if not isinstance(m, dict) or not m.get("spec"):
-            raise ValueError(f"{p}: models[{i}] needs a `spec`")
-        unknown = set(m) - {"spec", "label", "family", "variant", "options", "notes"}
+        if not isinstance(m, dict):
+            raise ValueError(f"{p}: models[{i}] must be a mapping")
+        unknown = set(m) - ENTRY_KEYS - MAPPING_KEYS
         if unknown:
             raise ValueError(f"{p}: models[{i}] has unknown keys {sorted(unknown)}")
-        entries.append(make_entry(m["spec"], **{k: v for k, v in m.items() if k != "spec"}))
+        if not m.get("spec"):
+            if "paper_name" not in m:
+                raise ValueError(f"{p}: models[{i}] needs a `spec`")
+            skipped.append(str(m["paper_name"]))  # a validation entry with no runnable model
+            continue
+        entries.append(
+            make_entry(m["spec"], **{k: v for k, v in m.items() if k in ENTRY_KEYS - {"spec"}})
+        )
+    if skipped:
+        meta["skipped"] = skipped
     return entries, meta
 
 

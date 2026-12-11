@@ -45,6 +45,15 @@ class _OpenAIBase(ModelAdapter):
             self._client = OpenAI(base_url=self.base_url, api_key=os.environ.get(self.key_env))
         return self._client
 
+    def _check(self, choice, text: str | None) -> str:
+        if getattr(choice, "finish_reason", None) == "length":
+            self.sample_stats["truncated"] += 1
+        if getattr(choice, "finish_reason", None) == "content_filter":
+            self.sample_stats["refused"] += 1
+        if not (text or "").strip():
+            self.sample_stats["empty"] += 1
+        return text or ""
+
     def _record(self, resp) -> None:
         usage = getattr(resp, "usage", None)
         self._add_usage(getattr(usage, "prompt_tokens", 0), getattr(usage, "completion_tokens", 0))
@@ -74,7 +83,7 @@ class OpenAIChatModel(_OpenAIBase):
             **self._extra(),
         )
         self._record(resp)
-        out = [c.message.content or "" for c in resp.choices]
+        out = [self._check(c, c.message.content) for c in resp.choices]
         if len(out) != n:
             raise RuntimeError(f"{self.name}: asked for {n} choices, got {len(out)}")
         return out
@@ -98,7 +107,7 @@ class OpenRouterChatModel(_OpenAIBase):
                 **self._extra(),
             )
             self._record(resp)
-            return resp.choices[0].message.content or ""
+            return self._check(resp.choices[0], resp.choices[0].message.content)
 
         return self._many(one, n)
 
@@ -122,6 +131,7 @@ class OpenRouterBaseModel(_OpenAIBase):
                 **self._extra(),
             )
             self._record(resp)
-            return cut_at_stop(resp.choices[0].text or "", prompt.stop)[0]
+            text = self._check(resp.choices[0], resp.choices[0].text)
+            return cut_at_stop(text, prompt.stop)[0]
 
         return self._many(one, n)

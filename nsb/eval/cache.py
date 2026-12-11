@@ -18,6 +18,7 @@ import sqlite3
 import threading
 from dataclasses import astuple, dataclass
 from pathlib import Path
+from typing import Any
 
 from nsb import paths
 
@@ -35,6 +36,7 @@ CREATE TABLE IF NOT EXISTS samples (
     PRIMARY KEY (model, task, item_id, mode, k, temperature, prompt_hash)
 )
 """
+KV_SCHEMA = "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
 
 
 def default_path() -> Path:
@@ -60,6 +62,7 @@ class SampleCache:
         self._db = sqlite3.connect(self.path, check_same_thread=False)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute(SCHEMA)
+        self._db.execute(KV_SCHEMA)
         self._db.commit()
         self.hits = 0
         self.misses = 0
@@ -100,16 +103,36 @@ class SampleCache:
             ).fetchone()
         return row is not None
 
+    def get_json(self, key: str) -> Any | None:
+        """Derived values that are costly to recompute (normalization bounds, log-likelihoods)."""
+        with self._lock:
+            row = self._db.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
+        return None if row is None else json.loads(row[0])
+
+    def put_json(self, key: str, value: Any) -> None:
+        with self._lock:
+            self._db.execute("INSERT OR REPLACE INTO kv VALUES (?,?)", (key, json.dumps(value)))
+            self._db.commit()
+
     def close(self) -> None:
         self._db.close()
 
 
 class NullCache:
-    """--no-cache: never hits, never stores."""
+    """--no-cache: samples are never cached; derived values live in memory for this run only."""
 
-    hits = 0
-    misses = 0
     path = None
+
+    def __init__(self) -> None:
+        self.hits = 0
+        self.misses = 0
+        self._kv: dict[str, Any] = {}
+
+    def get_json(self, key: str) -> Any | None:
+        return self._kv.get(key)
+
+    def put_json(self, key: str, value: Any) -> None:
+        self._kv[key] = value
 
     def get(self, key: SampleKey) -> list[str] | None:
         self.misses += 1

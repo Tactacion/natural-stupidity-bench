@@ -146,10 +146,16 @@ def load_model(
             f"({e.name}). See configs/models/README.md for install commands."
         ) from e
     opts = dict(options or {})
+    fixed = (set(info.kwargs) | {"allow_paid", "client"}) & set(opts)
+    if fixed:
+        raise ValueError(f"{spec}: options {sorted(fixed)} are fixed by the provider {provider!r}")
     kwargs: dict[str, Any] = {**info.kwargs, **opts}
     if info.paid:
         kwargs["allow_paid"] = allow_paid
-    adapter = cls(name, **kwargs) if (name or info.needs_name) else cls(**kwargs)
+    try:
+        adapter = cls(name, **kwargs) if (name or info.needs_name) else cls(**kwargs)
+    except TypeError as e:
+        raise ValueError(f"{spec}: bad options {sorted(opts)}: {e}") from e
     adapter.spec = spec
     adapter.options = opts
     return adapter
