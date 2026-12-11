@@ -325,7 +325,7 @@ def train_recognizer(
             opt.step()
             sched.step()
         acc = float((predict_logits(net, x_val).argmax(1) == y_val).mean())
-        history.append({"epoch": ep + 1, "val_acc": acc, "last_loss": float(loss)})
+        history.append({"epoch": ep + 1, "val_acc": acc, "last_loss": float(loss.detach())})
         log(f"  recognizer epoch {ep + 1}/{epochs}: val acc {acc:.4f}")
         if acc > best:
             best = acc
@@ -420,7 +420,7 @@ def train_discriminator(
             opt.step()
             sched.step()
         acc = float(((_disc_logits(net, val) > 0) == (val.y > 0.5)).mean())
-        history.append({"epoch": ep + 1, "val_acc": acc, "last_loss": float(loss)})
+        history.append({"epoch": ep + 1, "val_acc": acc, "last_loss": float(loss.detach())})
         log(f"  discriminator epoch {ep + 1}/{epochs}: val acc {acc:.4f}")
         if acc > best:
             best = acc

@@ -81,7 +81,9 @@ DISC_GEOMETRIC = {"clf_train": 4000, "clf_val": 800, "clf_test": 1200}
 DISC_SEEDS = {"clf_train": 1, "clf_val": 2, "clf_test": 3}
 
 COUNTRY_NAMES = {
-    "AE": "the United Arab Emirates", "AR": "Argentina", "AT": "Austria", "AU": "Australia",
+    "AE": "the United Arab Emirates", "BA": "Bosnia and Herzegovina", "BY": "Belarus",
+    "DZ": "Algeria", "KH": "Cambodia", "KW": "Kuwait", "QA": "Qatar", "AR": "Argentina",
+    "AT": "Austria", "AU": "Australia",
     "BE": "Belgium", "BG": "Bulgaria", "BR": "Brazil", "CA": "Canada", "CH": "Switzerland",
     "CL": "Chile", "CO": "Colombia", "CZ": "the Czech Republic", "DE": "Germany",
     "DK": "Denmark", "EE": "Estonia", "EG": "Egypt", "ES": "Spain", "FI": "Finland",
