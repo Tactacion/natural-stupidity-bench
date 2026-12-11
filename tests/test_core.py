@@ -55,6 +55,9 @@ def test_missing_provenance_rejected():
 def test_normalized_entropy():
     assert normalized_entropy({"a": 1.0}, n=10) == 0.0
     assert normalized_entropy({"a": 1.0}, n=1) is None
+    assert normalized_entropy({"a": 0.5, "b": 0.5}, n=4) is None  # too few answers
+    third = {"a": 1 / 3, "b": 1 / 3, "c": 1 / 3}
+    assert normalized_entropy(third, n=6, k_possible=3) == 1.0  # exact, no float noise
     assert math.isclose(normalized_entropy({"a": 0.5, "b": 0.5}, n=100, k_possible=2), 1.0)
     uniform = {str(i): 0.1 for i in range(10)}
     assert math.isclose(normalized_entropy(uniform, n=10), 1.0)
