@@ -32,7 +32,7 @@ def _close_engine():
 
 @pytest.fixture(scope="module")
 def base_items():
-    return lazy.read_item_files(accidents.ITEMS_DIR)
+    return lazy.load_from_pool(accidents.TASKS)
 
 
 @pytest.fixture(scope="module")

@@ -47,7 +47,7 @@ def _close_engine():
 
 @pytest.fixture(scope="module")
 def items():
-    return lazy.read_item_files(lazy.ITEMS_DIR)
+    return lazy.load_from_pool(lazy.TASKS)
 
 
 def test_items_are_authored_v2_drafts(items):
