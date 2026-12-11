@@ -240,7 +240,7 @@ def nsb_sampler(run_id: str):
                     run.cache.put(key, got)
             texts.extend(got)
             if u.persona:
-                personas.append(u.persona.id)
+                personas.extend([u.persona.id] * len(got))
         state.store.set("nsb_cached_units", cached)
         state.store.set("nsb_texts", texts)
         state.store.set("nsb_personas", personas)

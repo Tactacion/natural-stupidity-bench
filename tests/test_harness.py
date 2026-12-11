@@ -347,6 +347,86 @@ def test_crowd_strategy_selection(tmp_path):
     assert sum(1 for u in p.units if u.key == "be_crowd.personas") == 5 * n_crowd_items
 
 
+def _older(item, persona):  # 3 of the 20 toy personas (ages 67, 71, 62)
+    return persona.attrs.get("age", 0) >= 60
+
+
+def test_persona_filter_default_is_every_persona(tmp_path):
+    spec = toy_arithmetic()
+    assert spec.persona_filter is None
+    plan = plan_task(spec, cfg_for(tmp_path))
+    assert plan.persona_info["filtered"] is False and "items_cycled" not in plan.persona_info
+    assert not plan.no_personas
+
+
+def test_persona_filter_keeps_fitting_personas_and_cycles_to_k(tmp_path):
+    spec = replace(toy_arithmetic(), persona_filter=_older)
+    plan = plan_task(spec, cfg_for(tmp_path))
+    crowd = [u for u in plan.units if u.key == "be_crowd.personas"]
+    assert crowd and {u.persona.attrs["age"] for u in crowd} == {67, 71, 62}
+    by_item: dict[str, list] = {}
+    for u in crowd:
+        by_item.setdefault(u.item.id, []).append(u.n)
+    assert all(sorted(ns) == [6, 7, 7] for ns in by_item.values())  # 20 samples from 3 personas
+    info = plan.persona_info
+    assert info["filtered"] and info["items_cycled"] == info["items"] == len(by_item)
+    assert info["items_without_personas"] == 0
+    # the run records one persona id per sample and how many distinct personas there were
+    res = evaluate(
+        load_model("stub:human"), entry("stub:human"), spec, cfg_for(tmp_path), NullCache()
+    )
+    rows = [
+        json.loads(x) for x in (Path(res["run_dir"]) / "samples.jsonl").read_text().split("\n") if x
+    ]
+    detail = next(
+        r["detail"]["be_crowd.personas"] for r in rows if "be_crowd.personas" in r["detail"]
+    )
+    assert len(detail["personas"]) == 20 == len(detail["raw"])
+    assert detail["distinct_personas"] == 3
+    assert res["scores"]["all"]["be_crowd.personas"]["value"] is not None
+
+
+def test_items_no_persona_fits_get_no_crowd_p_score_and_a_flag(tmp_path):
+    ids = sorted({it.id for it in toy_arithmetic().loader(("dev", "test_public"))})
+    keep = set(ids[::2])
+    spec = replace(toy_arithmetic(), persona_filter=lambda it, p: it.id in keep)
+    plan = plan_task(spec, cfg_for(tmp_path))
+    crowd_items = {u.item.id for u in plan.units if u.mode == "be_crowd"}
+    assert plan.no_personas == crowd_items - keep and plan.no_personas
+    assert {u.item.id for u in plan.units if u.key == "be_crowd.personas"} == crowd_items & keep
+    assert any("fit no persona" in w for w in plan.warnings)
+    res = evaluate(
+        load_model("stub:human"), entry("stub:human"), spec, cfg_for(tmp_path), NullCache()
+    )
+    assert res["flags"]["no_personas"] == {"be_crowd.personas": len(plan.no_personas)}
+    vals = {i["id"]: i["v"].get("be_crowd.personas") for i in res["items"]}
+    assert all(vals[i] is None for i in plan.no_personas)
+    assert all(vals[i] is not None for i in crowd_items & keep)
+
+
+def test_legacy_tasks_pass_their_persona_filter_through():
+    from dataclasses import dataclass
+
+    from nsb.tasks.base import Task as LegacyTask
+
+    @dataclass
+    class Plain(LegacyTask):
+        name = "plain_legacy"
+        area = "math"
+
+    @dataclass
+    class Filtered(Plain):
+        name = "filtered_legacy"
+
+        def persona_filter(self, item, persona):
+            return persona.id == "p01"
+
+    assert registry.from_legacy_task(Plain()).persona_filter is None
+    spec = registry.from_legacy_task(Filtered())
+    assert spec.persona_filter(None, registry.Persona("p01", "x")) is True
+    assert spec.persona_filter(None, registry.Persona("p02", "y")) is False
+
+
 def test_stub_references_bound_every_mode(tmp_path):
     oracle = run_stub("oracle", tmp_path)
     rand = run_stub("random", tmp_path)
