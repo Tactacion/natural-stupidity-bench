@@ -131,7 +131,7 @@ def load_spec(path: Path) -> Any:
 
 
 def write_item_files(items: Sequence[Item], root: Path) -> dict[str, int]:
-    """Write items to root/<task>/<split>.jsonl (the same layout as data/processed/public/)."""
+    """Write items to root/<task>/<split>.jsonl (the same layout as pool/public/)."""
     if any(it.split == "test_private" for it in items):
         raise ValueError("drafts are committed: no test_private items here")
     seen: set[str] = set()
