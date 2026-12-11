@@ -92,9 +92,26 @@ def test_anthropic_refusal_is_an_invalid_sample():
     assert m.generate(toy_prompt(), 2, 1.0) == ["", ""]
 
 
+def test_legacy_sample_interface_and_per_response_usage():
+    from nsb.models import load_model
+    from nsb.tasks.base import Prompt as LegacyPrompt
+
+    m, rec = _anthropic(lambda **kw: _msg(i=7, o=2), concurrency=1)
+    legacy = LegacyPrompt(system="Be brief.", user="Name a fruit.", completion="Fruit:")
+    assert m.sample(legacy, k=2, temperature=1.0, item=None, task=None) == ["56", "56"]
+    assert rec.calls[0]["system"] == "Be brief."
+    assert rec.calls[0]["messages"] == [{"role": "user", "content": "Name a fruit."}]
+    assert m.usage["requests"] == 2 and m.usage["input_tokens"] == 14  # totals, for the guard
+    assert m.usage[-1] == {"input_tokens": 7, "output_tokens": 2}  # last response, legacy style
+    assert dict(m.usage) == {"requests": 2, "input_tokens": 14, "output_tokens": 4}
+    # legacy keyword options
+    lm = load_model("anthropic:claude-opus-5-5", allow_paid=True, effort="low")
+    assert lm.effort == "low" and lm.cache_id == "anthropic:claude-opus-5-5[effort=low]"
+
+
 def test_anthropic_client_is_lazy():
     m = AnthropicModel("claude-opus-5-5", allow_paid=True)
-    assert m._client is None  # constructing never touches credentials
+    assert m._client is None and m._anthropic is None  # constructing reads no key
 
 
 # ---- openai / openrouter ---------------------------------------------------------------------

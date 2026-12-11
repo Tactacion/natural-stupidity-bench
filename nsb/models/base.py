@@ -97,6 +97,27 @@ class Prompt:
         return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
 
+class Usage(dict):
+    """Running token totals (requests, input_tokens, output_tokens), which the cost guard reads.
+    Integer indexes read the per-response log: `usage[-1]` is the last response, as legacy
+    callers expect."""
+
+    def __init__(self) -> None:
+        super().__init__(requests=0, input_tokens=0, output_tokens=0)
+        self.log: list[dict[str, int]] = []
+
+    def add(self, input_tokens: int, output_tokens: int) -> None:
+        self["requests"] += 1
+        self["input_tokens"] += input_tokens
+        self["output_tokens"] += output_tokens
+        self.log.append({"input_tokens": input_tokens, "output_tokens": output_tokens})
+
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return self.log[key]
+        return super().__getitem__(key)
+
+
 def cache_id(spec: str, options: dict[str, Any] | None = None) -> str:
     """Identity used in the sample cache: the spec plus any options that change outputs."""
     opts = options or {}
@@ -132,7 +153,7 @@ class ModelAdapter(ABC):
         self.name = name
         self.spec = name  # set to the full spec string by nsb.models.load_model
         self.options: dict[str, Any] = {}
-        self.usage = {"requests": 0, "input_tokens": 0, "output_tokens": 0}
+        self.usage = Usage()
         # sample quality: empty replies, refusals, replies cut off by max_tokens
         self.sample_stats = {"empty": 0, "refused": 0, "truncated": 0}
         if self.paid and not allow_paid:
@@ -157,6 +178,20 @@ class ModelAdapter(ABC):
         return cache_id(self.spec, self.options)
 
     def _add_usage(self, input_tokens: int | None, output_tokens: int | None) -> None:
-        self.usage["requests"] += 1
-        self.usage["input_tokens"] += int(input_tokens or 0)
-        self.usage["output_tokens"] += int(output_tokens or 0)
+        self.usage.add(int(input_tokens or 0), int(output_tokens or 0))
+
+    def sample(self, prompt: Any, *, k: int, temperature: float, item=None, task=None):
+        """Legacy `nsb.tasks` interface: k samples of a legacy prompt (system / user /
+        completion) or of a harness Prompt."""
+        if not hasattr(prompt, "messages"):
+            turns = ((("system", prompt.system),) if prompt.system else ()) + (
+                ("user", prompt.user),
+            )
+            prompt = Prompt(
+                messages=turns,
+                text=prompt.completion,
+                stop=tuple(prompt.stop),
+                max_tokens=prompt.max_tokens,
+                chat_max_tokens=max(prompt.max_tokens, 64),  # as the legacy adapters asked
+            )
+        return self.generate(prompt, k, temperature)
