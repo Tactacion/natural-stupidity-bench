@@ -7,11 +7,12 @@ Two kinds of evidence, never blended:
   - `useful` is the task's checkable goal (Track 3's `goal_met`);
   - `novel` is the distance from the typical solution, defined per kind below. 0 means the
     typical solution, and larger means further from it.
-- **AI-judged** (supporting evidence): the open-ended everyday accidents. A judge from another
-  model family compares two final ideas on "useful" and "surprising", in both orders. A win counts
-  only if it holds in both orders. The judge never sees the seed or where it came from. The
-  results count as findings only once the judge agrees with the user's labels on >= 75% of the
-  calibration pairs.
+- **AI-judged** (qualitative examples only, never findings): the open-ended everyday accidents.
+  A judge from another model family compares two final ideas on "useful" and "surprising", in
+  both orders. A win counts only if it holds in both orders. The judge never sees the seed or
+  where it came from. Its table is always labeled as examples, not findings (10 tasks are too few
+  for a pairwise claim), and is also marked UNRELIABLE until the judge agrees with the user's
+  labels on >= 75% of the calibration pairs.
 
 Usage:
     python tracks/happy_accidents/transplant/judging.py plan         # counts, cost, sample size
@@ -515,8 +516,8 @@ def calibration_markdown(pairs: Sequence[Mapping[str, Any]], n: int = 30, seed: 
         "",
         f"{len(chosen)} random pairs. For each, mark which idea is more **useful** for the goal "
         "and which is more **surprising** (less obvious, but still sensible). Write A, B or tie "
-        "after each colon. The AI judge's verdicts count as findings only if they match yours "
-        f"on at least {AGREEMENT_BAR:.0%} of these.",
+        "after each colon. The AI judge's verdicts are shown, as qualitative examples, only "
+        f"if they match yours on at least {AGREEMENT_BAR:.0%} of these.",
         "",
     ]
     for i, p in enumerate(chosen, 1):
@@ -616,20 +617,28 @@ def code_table(rows: Sequence[Mapping[str, Any]]) -> str:
     return "\n".join(out)
 
 
+QUALITATIVE_NOTE = (
+    "> QUALITATIVE EXAMPLES ONLY, NOT FINDINGS: the AI-judged everyday tasks are too few for a "
+    "pairwise claim. Read the counts below as a description of these examples."
+)
+
+
 def ai_table(rows: Sequence[Mapping[str, Any]], calib: Mapping[str, Any] | None) -> str:
     """AI-judged results by seed pair. rows: {seed_x, seed_y, useful, surprising} with values
-    'x' | 'y' | 'tie'. Withheld as findings unless calibration agreement >= 75%."""
+    'x' | 'y' | 'tie'. Always labeled qualitative (never findings); also UNRELIABLE unless
+    calibration agreement >= 75%."""
     head = []
     if not calib or not calib.get("reliable"):
         rate = calib.get("agreement") if calib else None
         head = [
             f"> UNRELIABLE: judge-user agreement is "
             f"{'not measured yet' if rate is None else f'{rate:.0%}'} (bar: "
-            f"{AGREEMENT_BAR:.0%}). These are not findings.",
-            "",
+            f"{AGREEMENT_BAR:.0%}).",
         ]
     out = [
         *head,
+        QUALITATIVE_NOTE,
+        "",
         "| seed x vs seed y | criterion | x wins | y wins | ties | x win share of decisive |",
         "|---|---|---|---|---|---|",
     ]
@@ -842,7 +851,7 @@ def main(argv: list[str] | None = None) -> int:
                 calib = agreement(parse_calibration(CALIBRATION_MD.read_text()), judge)
             print("## Code-judged (main evidence)\n")
             print(code_table(code_rows))
-            print("\n## AI-judged (supporting evidence)\n")
+            print("\n## AI-judged (qualitative examples only, not findings)\n")
             print(ai_table(judge_rows, calib))
         elif args.cmd == "agreement":
             human = parse_calibration(CALIBRATION_MD.read_text())

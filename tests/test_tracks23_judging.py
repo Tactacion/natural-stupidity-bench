@@ -177,8 +177,11 @@ def test_calibration_round_trip_and_the_reliability_bar(variants):
     res = J.agreement(human, judge_off)
     assert res["agreement"] == 0.0 and res["reliable"] is False
     table = J.ai_table([{"seed_x": "a", "seed_y": "b", "useful": "x", "surprising": "tie"}], res)
-    assert table.startswith("> UNRELIABLE")
+    assert table.startswith("> UNRELIABLE") and J.QUALITATIVE_NOTE in table
     assert J.ai_table([], None).startswith("> UNRELIABLE")
+    # even a calibrated judge's table is examples, never findings
+    reliable = J.ai_table([], {"agreement": 0.9, "reliable": True})
+    assert reliable.startswith(J.QUALITATIVE_NOTE) and "UNRELIABLE" not in reliable
 
 
 def test_tables_are_separate():
