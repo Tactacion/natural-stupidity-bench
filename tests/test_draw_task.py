@@ -209,6 +209,7 @@ SCORERS = D.SCORER_DIR / "scorers.json"
 
 @pytest.mark.skipif(not SCORERS.exists(), reason="trained scorers not built")
 def test_real_scorers_on_committed_items():
+    pytest.importorskip("torch", reason="needs the 'draw' extra: uv sync --extra draw")
     from nsb import io
 
     items = io.load_items("quick_draw", ["dev"])
