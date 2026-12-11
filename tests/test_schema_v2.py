@@ -9,6 +9,7 @@ from nsb.schema import (
     HumanGroundTruth,
     Item,
     Provenance,
+    defaults_for,
     migrate,
     person_id_for,
 )
@@ -117,3 +118,44 @@ def test_person_id_is_stable_and_salted():
     a = person_id_for("lichess", "alice")
     assert a == person_id_for("lichess", "alice") and a != person_id_for("reddit", "alice")
     assert "alice" not in a
+
+
+def _authored(**kw):
+    base = {
+        "id": "lazy_code-1",
+        "track": "lazy_bones",
+        "task": "lazy_code",
+        "split": "dev",
+        "area": "code",
+        "persona": {"type": "developer"},
+        "prompt_inputs": {"prompt": "write a function"},
+        "provenance": {
+            "source": "authored",
+            "url": "n/a",
+            "license": "CC0",
+            "original_id": "lazy_code-1",
+            "redistributable": True,
+        },
+        "authored_by": "claude",
+        **defaults_for("lazy_code"),
+    }
+    return Item.model_validate({**base, **kw})
+
+
+def test_track23_authored_items_need_no_human_data():
+    it = _authored()
+    assert it.human_ground_truth is None and it.score_modes == ["check"]
+    with pytest.raises(ValidationError, match="authored_by"):
+        _authored(authored_by=None)
+    with pytest.raises(ValidationError, match="need human_ground_truth"):
+        _authored(score_modes=["be_crowd"])
+
+
+def test_track1_rejects_authored_items_and_track23_modes():
+    with pytest.raises(ValidationError, match="Track 1"):
+        _authored(track="mistakes")
+    good = Item.model_validate(migrate(v1_dict())).model_dump()
+    with pytest.raises(ValidationError, match="no authored_by"):
+        Item.model_validate({**good, "authored_by": "claude"})
+    with pytest.raises(ValidationError, match="Track 1 score_modes"):
+        Item.model_validate({**good, "score_modes": ["be_crowd", "vote"]})
