@@ -412,6 +412,29 @@ PERSONAS: tuple[Persona, ...] = (
 )
 
 
+def persona_record(attrs: dict) -> dict[str, str]:
+    """A Crowd-P persona's recorded attributes (tracks/mistakes/typos/personas_v1.json) in the
+    participant-table format, so the item groups' own filters decide where a persona belongs."""
+    rec = {"FINGERS": str(attrs.get("fingers") or "")}
+    wpm = str(attrs.get("wpm") or "")
+    if attrs.get("source") == "aalto_desktop":
+        rec["AVG_WPM_15"] = wpm
+    else:
+        rec["WPM"] = wpm
+        rec["USING_FEATURES"] = json.dumps(attrs.get("keyboard_features") or [])
+    return rec
+
+
+def group_of(attrs: dict) -> str | None:
+    """The one item group (PERSONAS key) an Aalto Crowd-P persona falls in, else None."""
+    device = {"aalto_desktop": "desktop", "aalto_mobile": "mobile"}.get(attrs.get("source"))
+    if device is None:
+        return None
+    rec = persona_record(attrs)
+    hits = [g.key for g in PERSONAS if g.device == device and g.match(rec)]
+    return hits[0] if len(hits) == 1 else None
+
+
 def eligible_participant(device: str, p: dict) -> bool:
     if device == "desktop":
         wpm, err = _f(p.get("AVG_WPM_15")), _f(p.get("ERROR_RATE"))
