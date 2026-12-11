@@ -10,7 +10,7 @@ import random
 import pytest
 
 from nsb import io, paths
-from nsb.schema import HumanGroundTruth, Item, Provenance
+from nsb.schema import HumanGroundTruth, Item, Provenance, defaults_for
 from nsb.scorers import survey
 from nsb.scorers.survey import (
     UNMATCHED,
@@ -20,24 +20,29 @@ from nsb.scorers.survey import (
     _partitions,
     answer_candidates,
     extract_answer,
-    family_feud_metrics,
     matcher_agreement,
     score_item,
 )
 from nsb.sources import protoqa
 from nsb.tasks import get_task
-from nsb.tasks.survey_says import SurveySays, SurveySaysExpert, SurveySaysPersonas
+from nsb.tasks.survey_says import (
+    SurveySays,
+    SurveySaysExpert,
+    SurveySaysKnow,
+    SurveySaysPersonas,
+)
 
 pytest.importorskip("nltk")
 
 
-def toy_item(counts=None, members=None) -> Item:
+def toy_item(counts=None, members=None, pool=None, item_id="survey_says-toy") -> Item:
     counts = counts or {"car": 50, "bus": 30, "bike": 20}
     members = members or {"car": ["car", "my car"], "bus": ["bus"], "bike": ["bike", "bicycle"]}
-    n = sum(counts.values())
+    n = len(pool) if pool is not None else sum(counts.values())
     clusters = [{"key": k, "count": v, "answers": members[k]} for k, v in counts.items()]
+    total = sum(counts.values())
     return Item(
-        id="survey_says-toy",
+        id=item_id,
         track="mistakes",
         task="survey_says",
         split="dev",
@@ -45,7 +50,7 @@ def toy_item(counts=None, members=None) -> Item:
         persona={"type": "survey_respondent"},
         prompt_inputs={"question": "Name a way to get to work."},
         human_ground_truth=HumanGroundTruth(
-            distribution={k: v / n for k, v in counts.items()},
+            distribution={k: v / total for k, v in counts.items()},
             counts=counts,
             n=n,
             clusters=clusters,
@@ -55,6 +60,8 @@ def toy_item(counts=None, members=None) -> Item:
         provenance=Provenance(
             source="toy", url="https://x", license="CC0", original_id="1", redistributable=True
         ),
+        human_sample_pool=pool,
+        **defaults_for("survey_says"),
     )
 
 
@@ -187,11 +194,74 @@ def test_protoqa_matcher_prefers_bigger_cluster_on_ties():
 # ---- scoring ------------------------------------------------------------------------------
 def test_family_feud_metrics():
     it = toy_item()
-    m = family_feud_metrics(it, ["car", "car", "bus", UNMATCHED, None])
+    m = score_item(it, ["car", "car", "bus", UNMATCHED, None])
     assert math.isclose(m["ff_score"], (0.5 + 0.5 + 0.3) / 5)
     assert math.isclose(m["ff_norm"], m["ff_score"] / 0.5)
     assert m["ff_mode"] == 0.5
     assert m["unmatched"] == 0.2
+    assert math.isclose(m["be_crowd_score"], 1 - m["tvd"])
+
+
+def test_shares_are_of_all_respondents():
+    # 100 respondents, 2 answers removed by ProtoQA: shares are of 100, distribution of 98.
+    pool = [{"answer": "car", "cluster": "car"}] * 49 + [{"answer": "bus", "cluster": "bus"}] * 49
+    pool += [{"answer": "asdf", "cluster": None}] * 2
+    it = toy_item({"car": 49, "bus": 49}, {"car": ["car"], "bus": ["bus"]}, pool=pool)
+    assert survey.human_shares(it) == {"car": 0.49, "bus": 0.49}
+    assert it.human_ground_truth.distribution == {"car": 0.5, "bus": 0.5}
+
+
+def test_know_metrics():
+    it = toy_item()
+    assert survey.score_know(it, ["car"])["know_hit"] == 1.0
+    m = survey.score_know(it, ["bus"])
+    assert m["know_hit"] == 0.0 and m["know_share"] == 0.3
+    assert survey.score_know(it, [UNMATCHED])["know_share"] == 0.0
+    assert survey.score_know(it, [None])["invalid"] == 1.0
+    tie = toy_item({"car": 40, "bus": 40, "bike": 20})
+    assert survey.score_know(tie, ["bus"])["know_hit"] == 1.0  # ties for top all count
+
+
+def test_know_task_prompt_and_scoring():
+    task, it = SurveySaysKnow(), toy_item()
+    p = task.prompt(it)
+    assert p.user.startswith('What is the single most common answer people give to: "Name a way')
+    assert p.system is None and p.completion.endswith("Most common answer:")
+    assert task.default_k == 1
+    row = task.score_item(it, [task.parse(it, "The car.")])
+    assert row["mode"] == "know" and row["know_hit"] == 1.0
+
+
+def test_ceiling_from_pool_and_from_counts():
+    matcher = ProtoQAMatcher("wordnet")
+    pool = [{"answer": "car", "cluster": "car"}] * 50 + [{"answer": "bus", "cluster": "bus"}] * 30
+    pool += [{"answer": "bicycle", "cluster": "bike"}] * 20
+    it = toy_item(pool=pool)
+    c = survey.ceiling(it, matcher, k=20, reps=50)
+    assert c["basis"] == "human_sample_pool" and c["n_people"] == 100
+    assert 0.6 < c["be_crowd_score"] <= 1.0 and c["know_hit"] > 0.7  # mode of 20 is noisy
+    board = survey.ceiling(toy_item(), matcher, k=20, reps=50)
+    assert board["basis"] == "board_counts"
+    assert survey.ceiling(it, matcher, k=20, reps=50) == c  # deterministic
+
+
+def test_floor_draws_other_questions_clusters():
+    matcher = ProtoQAMatcher("wordnet")
+    it = toy_item()
+    task_clusters = [("survey_says-toy", "car"), ("other", "car"), ("other", "banana")]
+    f = survey.floor(it, task_clusters, matcher, k=20, reps=50, draws=100)
+    assert f["basis"] == "random_task_cluster"
+    assert 0.2 < f["know_share"] < 0.3  # half the draws are "car" (share 0.5), half unmatched
+    only_banana = survey.floor(it, [("other", "banana")], matcher, k=20, reps=10, draws=20)
+    assert only_banana["be_crowd_score"] == 0.0 and only_banana["know_hit"] == 0.0
+
+
+def test_baselines_for_every_item():
+    items = [toy_item(item_id="survey_says-a"), toy_item(item_id="survey_says-b")]
+    b = survey.baselines(items, ProtoQAMatcher("wordnet"), k=10, reps=5)
+    assert set(b) == {"survey_says-a", "survey_says-b"}
+    assert b["survey_says-a"]["version"] == survey.BASELINES_VERSION
+    assert set(survey.BASELINE_KEYS) <= set(b["survey_says-a"]["ceiling"])
 
 
 def test_score_item_matches_human_distribution():
@@ -228,11 +298,15 @@ def test_task_registered_and_parses():
     assert task.parse(it, "") is None
 
 
-def test_stub_answers_are_board_strings():
-    it = toy_item()
-    rng = random.Random(0)
+def test_stub_is_the_random_task_cluster_floor():
+    it, rng = toy_item(), random.Random(0)
+    task = SurveySays()
+    task.__dict__["task_clusters"] = [("survey_says-toy", "car"), ("q2", "pizza"), ("q3", "dog")]
+    assert {task.stub_answer(it, rng) for _ in range(50)} == {"pizza", "dog"}
+    alone = SurveySays()
+    alone.__dict__["task_clusters"] = [("survey_says-toy", "car")]
     strings = {a for c in survey.item_clusters(it) for a in c.answers}
-    assert all(SurveySays().stub_answer(it, rng) in strings for _ in range(50))
+    assert all(alone.stub_answer(it, rng) in strings for _ in range(20))
 
 
 def test_prompts_both_modes():
@@ -366,18 +440,21 @@ def test_build_items_filters_and_provenance(fake_files):
     assert "SCRAPED" in scraped.provenance.notes and scraped.meta["collection"] == "scraped"
     assert scraped.provenance.license == "CC BY 4.0" and protoqa.COMMIT in scraped.provenance.url
     gt = crowd.human_ground_truth
-    assert gt.n == crowd.n_humans == 98
+    assert gt.n == crowd.n_humans == 99  # every respondent; the distribution is over 98
+    assert crowd.score_modes == ["know", "be_crowd"]
+    assert crowd.floor_baseline == "random_task_cluster"
     assert gt.counts == {"dog": 60, "cat": 38}
     assert gt.model_extra["clusters"][0]["answers"] == ["dog", "puppy"]
     assert gt.model_extra["clusters"][0]["raw_counts"] == {"dog": 55, "puppy": 5}
     assert gt.model_extra["raw_unclustered"] == {"asdf": 1}
     assert gt.model_extra["n_raw_responses"] == 99
-    pool = gt.model_extra["human_sample_pool"]
+    assert "human_sample_pool" not in gt.model_extra
+    pool = crowd.human_sample_pool
     assert len(pool) == 99
     assert sum(p["cluster"] == "dog" for p in pool) == 60
     assert sum(p == {"answer": "puppy", "cluster": "dog"} for p in pool) == 5
     assert [p for p in pool if p["cluster"] is None] == [{"answer": "asdf", "cluster": None}]
-    assert scraped.human_ground_truth.model_extra["human_sample_pool"] is None
+    assert scraped.human_sample_pool is None
     assert crowd.prompt_inputs["question"] == "Name a pet."
     assert 0 < crowd.human_entropy < 1
 
