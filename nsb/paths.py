@@ -8,13 +8,18 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 RAW = DATA / "raw"
 INTERIM = DATA / "interim"
-PROCESSED = DATA / "processed"
+# The pool: every item we build (internal raw material for choosing benchmark items, debugging
+# and checking scorers; never published or scored publicly). Builders write here via nsb.io.
+PROCESSED = ROOT / "pool"
+POOL = PROCESSED
+# The benchmark (NSB): the hand-checked items chosen from the pool by nsb/curate/select.py.
+BENCHMARK = ROOT / "benchmark"
 REVIEW = DATA / "review"
 TRACKS = ROOT / "tracks"
 RUNS = ROOT / "runs"
 MODELS_CACHE = ROOT / "models_cache"
 
-# Partitions of processed/. Only PUBLIC is committed to git.
+# Partitions of the pool. Only PUBLIC is committed to git.
 PUBLIC = PROCESSED / "public"
 RESTRICTED = PROCESSED / "restricted"  # redistributable == False
 PRIVATE = PROCESSED / "private"  # split == test_private (never public)
