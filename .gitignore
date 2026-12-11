@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+
+# Data: raw downloads and intermediates are never committed
+data/raw/
+data/interim/
+# Non-redistributable items and the private test split are never committed
+data/processed/restricted/
+data/processed/private/
+data/review/restricted/
+
+# Model weights / caches / run outputs
+models_cache/
+maia2_models/
+runs/
+*.pt
+*.pb.gz
+
+.DS_Store
+.env

@@ -1,0 +1,22 @@
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.8.6
+    hooks:
+      - id: ruff
+        args: [--fix]
+      - id: ruff-format
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-added-large-files
+        args: [--maxkb=20000]
+      - id: check-json
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+  - repo: local
+    hooks:
+      - id: no-private-split
+        name: never commit test_private items
+        entry: bash -c 'if git diff --cached --name-only | grep -E "test_private|processed/private|processed/restricted"; then echo "Refusing to commit private/restricted data"; exit 1; fi'
+        language: system
+        pass_filenames: false
