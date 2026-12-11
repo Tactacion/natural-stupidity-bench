@@ -69,10 +69,10 @@ def test_openrouter_adapter_reads_the_key_file_at_call_time(key_file, monkeypatc
     model = openai_api.OpenRouterChatModel("x/y", allow_paid=True)
     monkeypatch.setattr(model, "_openai", FakeOpenAI)
     assert seen == []  # constructing the adapter reads no key
-    model._client()
+    model.new_client()
     assert seen == [SECRET]  # the file's key, not the shell's
     key_file.write_text('OPENROUTER_API_KEY = "sk-rotated"\n')
-    model._client()
+    model.new_client()
     assert seen[-1] == "sk-rotated"  # read again on every call
 
 
@@ -90,5 +90,5 @@ def test_anthropic_adapter_reads_the_key_file_at_call_time(key_file, monkeypatch
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-from-the-shell")
     model = anthropic_api.AnthropicModel("claude-sonnet-5-5", allow_paid=True)
     monkeypatch.setattr(model, "_anthropic", FakeModule)
-    model._client()
+    model.new_client()
     assert seen == ["sk-ant-file"]

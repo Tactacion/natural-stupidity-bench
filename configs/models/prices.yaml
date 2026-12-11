@@ -1,0 +1,16 @@
+# USD per 1M tokens, used only for the pre-run cost estimate and the --max-usd stop.
+# `thinking_tokens`: assumed hidden reasoning tokens per request for models that always think
+# (billed as output). It is a guess; the estimate says so. Check actual spend in result JSON
+# (`usage`, `spent_usd`) and adjust.
+#
+# Anthropic prices: Claude API reference table cached 2026-11-03 (first-party API rates).
+# Keys are exact model specs, or a prefix ending in '*'.
+prices:
+  anthropic:claude-fable-5-2: {input: 8.00, output: 40.00, thinking_tokens: 1500}
+  anthropic:claude-opus-5-5: {input: 4.00, output: 20.00, thinking_tokens: 1000}
+  anthropic:claude-opus-5: {input: 5.00, output: 25.00, thinking_tokens: 1000}
+  anthropic:claude-sonnet-5-5: {input: 2.00, output: 10.00, thinking_tokens: 1000}
+  anthropic:claude-sonnet-5: {input: 2.00, output: 10.00, thinking_tokens: 1000}
+  anthropic:claude-haiku-5-5: {input: 0.10, output: 0.50, thinking_tokens: 600}
+  anthropic:claude-haiku-4-5: {input: 1.00, output: 5.00, thinking_tokens: 0}
+  # OpenAI / OpenRouter: add the models you plan to run (prices change; check the provider page).
