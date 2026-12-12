@@ -264,9 +264,31 @@ def history(fp: Fingerprints) -> int:
     return 1 if found else 0
 
 
+def load(root: Path = ROOT) -> Fingerprints:
+    """Fingerprints from this checkout's private data, else from the main worktree's: branch
+    worktrees share one repository but only the main checkout holds pool/private."""
+    fp = Fingerprints(root)
+    if fp.available:
+        return fp
+    try:
+        common = Path(
+            subprocess.run(
+                ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+        )
+    except (subprocess.CalledProcessError, OSError):
+        return fp
+    main_root = common.parent
+    return Fingerprints(main_root) if main_root.resolve() != root.resolve() else fp
+
+
 def main(argv: list[str]) -> int:
     mode = argv[1] if len(argv) > 1 else "staged"
-    fp = Fingerprints()
+    fp = load()
     if not fp.available:
         print("private_guard: no local private data (pool/private); content check skipped")
         return 0
