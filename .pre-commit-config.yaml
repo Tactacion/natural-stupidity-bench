@@ -20,3 +20,8 @@ repos:
         entry: scripts/no_private_items.sh
         language: system
         pass_filenames: false
+      - id: no-private-content
+        name: never commit held-back or restricted text (content check)
+        entry: python3 scripts/private_guard.py staged
+        language: system
+        pass_filenames: false
