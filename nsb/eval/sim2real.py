@@ -30,7 +30,8 @@ from typing import Any
 import numpy as np
 
 from nsb import paths
-from nsb.models.config import CONFIG_DIR
+from nsb.eval.normalize import SCALE
+from nsb.models.config import CONFIG_DIR, scope
 
 USI_COLUMNS = ("usi_overall", "usi_v2")
 MATCH_LEVELS = ("exact", "probable", "uncertain", "none")
@@ -288,6 +289,9 @@ def correlate(
     if len(task_sets) > 1:
         problems.append("models were scored on different task sets; correlations mix them")
     return {
+        # CLAUDE-ONLY PILOT note when every model with our results is Claude
+        "scope": scope(r["spec"] for r in rows if r["has_result"]),
+        "scale": SCALE,
         "n_paper": len(paper),
         "n_mapped": sum(1 for r in rows if r["spec"]),
         "n_with_results": sum(1 for r in rows if r["has_result"]),
@@ -299,10 +303,12 @@ def correlate(
 
 
 def format_report(rep: Mapping[str, Any]) -> str:
-    lines = [
+    lines = [rep["scope"]] if rep.get("scope") else []
+    lines += [
         f"Sim2Real validation: {rep['n_paper']} simulators in the CSV, {rep['n_mapped']} mapped "
         f"to a spec, {rep['n_with_results']} with our results.",
         "matches: " + ", ".join(f"{k} {v}" for k, v in rep["match_counts"].items()),
+        f"(our scores {rep.get('scale') or SCALE})",
         "",
         f"{'subset':<13}{'our score':<22}{'vs':<13}{'n':>3}  {'rho':>6}  {'95% CI':<16}{'p':>7}",
     ]
