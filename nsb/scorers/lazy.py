@@ -1254,6 +1254,9 @@ def parse_plan(text: str, valid: Iterable[str]) -> list[str] | None:
     if v is None:
         return None
     ok = {x.upper() for x in valid}
+    packed = v.strip().strip("*`").rstrip(".").strip("*`").strip()
+    if re.fullmatch(r"[A-Z]{2,}", packed) and set(packed) <= ok:  # "BC", as `PLAN: <letters>` asks
+        return list(dict.fromkeys(packed))
     letter, sep = r"(?<![a-z])[a-z](?![a-z])", r"\s*(?:,|;|/|\+|&|\band\b|\bthen\b)?\s*"
     if re.fullmatch(rf"(?i)\s*{letter}(?:{sep}{letter})*\s*\.?\s*", v):
         letters = [t.upper() for t in re.findall(r"(?i)\b([a-z])\b", v)]  # a bare list: "a, c"
