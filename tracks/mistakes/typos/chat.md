@@ -2,4 +2,4 @@ $who
 ---
 $ask
 
-$text
+$label: $text

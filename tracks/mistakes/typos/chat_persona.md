@@ -2,4 +2,4 @@ You are $persona.
 ---
 $ask
 
-$text
+$label: $text

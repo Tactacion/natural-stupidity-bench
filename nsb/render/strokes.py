@@ -100,12 +100,15 @@ def resample(points: np.ndarray, spacing: float = 1.0) -> np.ndarray:
     return np.column_stack([np.interp(t, cum, p[:, 0]), np.interp(t, cum, p[:, 1])])
 
 
-def simplify(strokes: Strokes, eps: float = RDP_EPS) -> Strokes:
+def simplify(strokes: Strokes, eps: float = RDP_EPS, *, clip: bool = True) -> Strokes:
     """Google's resample (1 px) + round + RDP(eps), in place: no re-anchoring or rescaling.
-    Used for Be-One continuations, which must stay in the prefix's coordinate frame."""
+    Used for Be-One continuations, which must stay in the prefix's coordinate frame. With
+    clip=False, points off the 0..255 canvas are kept (a Be-One reply mapped back from the
+    prompt's display frame may lie outside the original one)."""
     out: Strokes = []
     for s in strokes:
-        q = _dedupe(np.clip(np.rint(resample(np.asarray(s, float).reshape(-1, 2))), 0, MAX_COORD))
+        q = np.rint(resample(np.asarray(s, float).reshape(-1, 2)))
+        q = _dedupe(np.clip(q, 0, MAX_COORD) if clip else q)
         out.append((rdp(q, eps) if eps > 0 else q).astype(np.int16))
     return out
 
