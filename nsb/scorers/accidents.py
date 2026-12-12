@@ -804,7 +804,7 @@ def _main(argv: list[str] | None = None) -> int:
         if partial:
             print("partial build: other areas' items kept; REVIEW.md not rewritten")
         else:
-            (TRACK_DIR / "REVIEW.md").write_text(review_markdown(items, checks))
+            lazy.write_review(TRACK_DIR / "REVIEW.md", review_markdown(items, checks))
         print(json.dumps(counts, indent=2))
     elif args.cmd == "check":
         checks = check_references(lazy.load_from_pool(TASKS))
