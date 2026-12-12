@@ -175,3 +175,21 @@ def test_spending_cap_stops_early_and_keeps_partial_labels(files):
     pairs = [p for p in json.loads(L.PAIRS_JSON.read_text()) if p["set"] == "assisted"]
     got = L.label_with_model(fake, pairs, spent=lambda: 0.1 * len(fake.seen), max_usd=0.5)
     assert len(got) == 5
+
+
+def test_predict_adds_a_named_llm_judge_and_keeps_earlier_predictions(files, monkeypatch):
+    class Judge:
+        def sample(self, prompt, *, k, temperature, item=None, task=None):
+            return ["1"]
+
+    pairs = json.loads(L.PAIRS_JSON.read_text())[:3]
+    monkeypatch.setattr(
+        L,
+        "_clusters",
+        lambda p: tuple(L.survey.Cluster(c["key"], 10, tuple(c["answers"])) for c in p["clusters"]),
+    )
+    old = {p["pair_id"]: {"llm": "kept"} for p in pairs}
+    got = L.predict(pairs, (), L.llm_matchers("fake:judge", False, Judge()), old)
+    for p in pairs:
+        assert got[p["pair_id"]]["llm"] == "kept"
+        assert got[p["pair_id"]]["llm[fake:judge]"] == p["clusters"][0]["key"]
