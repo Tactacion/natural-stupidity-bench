@@ -22,7 +22,13 @@ from nsb import paths
 from nsb.eval import registry, runner, sim2real
 from nsb.eval.baselines import FLOORS
 from nsb.eval.cache import NullCache, SampleCache, SampleKey
-from nsb.eval.cost import CostEstimate, estimate_tokens, find_price
+from nsb.eval.cost import (
+    CostEstimate,
+    ObservedUsage,
+    estimate_tokens,
+    find_price,
+    task_usage_from_results,
+)
 from nsb.eval.dummy import toy_arithmetic
 from nsb.eval.normalize import CLIP_HIGH, compute_bounds, normalize
 from nsb.eval.prompting import ExemplarPool, build_prompt, chat_parts, completion_parts
@@ -1161,6 +1167,146 @@ def test_max_usd_refuses_before_and_stops_during(tmp_path, capsys, fake_paid, mo
     monkeypatch.setattr(FakePaidChat, "usage_per_sample", 10_000_000)
     assert main(_paid_args(tmp_path, "--yes", "--max-usd", "5")) == 3
     assert "spent" in capsys.readouterr().out
+
+
+# ---- cost guard: estimates from observed usage ----------------------------------------------
+
+
+def test_observed_usage_prefers_the_column_then_the_task():
+    obs = ObservedUsage.from_rows(
+        [
+            ("t", "know", 4, 400, 40),  # know: 10 out/request
+            ("t", "be_crowd.personas:p01@v1", 2, 200, 200),  # personas: 100 out/request
+            ("t", "be_crowd.personas:p02@v1", 2, 200, 200),
+            ("u", None, 10, 1000, 5000),  # whole-task row from a backfill: 500 out/request
+            ("v", "know", 0, 0, 0),  # nothing measured
+        ]
+    )
+    know = obs.lookup("t", "know")
+    assert (know.in_per_request, know.out_per_request, know.requests, know.level) == (
+        100,
+        10,
+        4,
+        "column",
+    )
+    assert obs.lookup("t", "be_crowd.personas").out_per_request == 100
+    # no be_one observations for t: its task mean over every column, (40+400)/8
+    be_one = obs.lookup("t", "be_one")
+    assert (be_one.out_per_request, be_one.level) == (55, "task")
+    assert obs.lookup("u", "know").out_per_request == 500
+    assert obs.lookup("v", "know") is None and obs.lookup("w", "know") is None
+    assert not ObservedUsage.from_rows([])
+
+
+def test_estimate_uses_observed_output_from_a_toy_cache(tmp_path):
+    """Known usage in the cache -> tokens are n x the measured means, not chars/3 and cap +
+    thinking; the worst case keeps the full max_tokens budget."""
+    cfg = cfg_for(tmp_path, splits=("test_public",), k=2, n_personas=3, limit=2)
+    plan = plan_task(toy_arithmetic(), cfg)
+    cache = SampleCache(tmp_path / "c.sqlite")
+    model = "anthropic:claude-opus-5-5[effort=low]"
+
+    def estimate(observed=None):
+        est = CostEstimate(model, price={"input": 4.0, "output": 20.0})
+        runner.estimate_plan(
+            est, plan, cache_id=model, kind="chat", cfg=cfg, cache=cache,
+            max_tokens_override=16000, thinking=1000, observed=observed,
+        )  # fmt: skip
+        return est
+
+    guessed = estimate()
+    assert guessed.observed_requests == 0 and guessed.requests > 0
+    key = SampleKey(model, "toy_arithmetic", "x", "know", 1, 1.0, "h")
+    cache.put_usage(key, 1, 50, 12)
+    cache.put_usage(replace(key, item_id="y"), 1, 50, 8)  # know: 10 out/request
+    cache.put_usage(replace(key, mode="be_crowd.temperature", k=2), 2, 100, 60)  # 30/request
+    cache.put_usage(replace(key, model="anthropic:claude-opus-5-5"), 1, 1, 9999)  # other settings
+    seen = estimate(ObservedUsage.from_cache(cache, model))
+    n = {}
+    for u in plan.units:
+        n[u.key] = n.get(u.key, 0) + u.n
+    own = {"know": (50, 10), "be_crowd.temperature": (50, 30)}  # (in, out) per request
+    task_mean = (200 / 4, (12 + 8 + 60) / 4)  # columns with no observations of their own
+    for i, got in ((0, seen.input_tokens), (1, seen.output_tokens)):
+        expected = sum(own.get(k, task_mean)[i] * c for k, c in n.items())
+        assert got == pytest.approx(expected, abs=len(plan.units))  # ceil per unit
+    assert seen.observed_requests == seen.requests == guessed.requests
+    assert seen.worst_output_tokens == guessed.worst_output_tokens
+    assert seen.usd() < guessed.usd() / 10
+    (line,) = seen.observed_lines()
+    assert line.startswith("toy_arithmetic: be_crowd.temperature 50 in / 30 out (n=2); know ")
+    assert line.endswith("; other columns: task mean 50 in / 20 out (n=4)")
+
+
+def test_paid_run_records_usage_and_the_next_estimate_uses_it(tmp_path, capsys, fake_paid):
+    assert main(_paid_args(tmp_path, "--yes")) == 0
+    res = _latest(tmp_path)
+    # per-task share of the adapter's running totals, and per sample key in the cache
+    assert res["task_usage"] == res["usage"]
+    assert res["task_spent_usd"] == pytest.approx(res["spent_usd"])
+    cache = SampleCache(tmp_path / "c.sqlite")
+    rows = cache.usage_rows("anthropic:claude-opus-5-5")
+    assert sum(r[2] for r in rows) == res["usage"]["requests"]
+    assert sum(r[4] for r in rows) == res["usage"]["output_tokens"]
+    assert all(r[1] is not None for r in rows)
+    cache.close()
+    # new settings (--k 3) are uncached: costed from the measured 100 out tok/request
+    capsys.readouterr()
+    assert main(_paid_args(tmp_path, "--k", "3")) == 2
+    out = capsys.readouterr().out
+    assert "measured on earlier runs" in out and "toy_arithmetic: " in out
+    assert "thinking tokens" not in out  # every uncached request had an observation
+    row = next(line for line in out.splitlines() if line.strip().startswith("anthropic:"))
+    requests, in_tok, out_tok = (int(x.replace(",", "")) for x in row.split()[1:4])
+    assert in_tok == out_tok == 100 * requests
+
+
+def _legacy_result(
+    root: Path, run_dir: str, task: str, created: str, usage: tuple, misses: int, **kw
+):
+    d = root / run_dir
+    d.mkdir(parents=True)
+    r = {
+        "task": task,
+        "cache_id": "anthropic:m",
+        "created": created,
+        "settings_hash": "s",
+        "usage": dict(zip(("requests", "input_tokens", "output_tokens"), usage, strict=True)),
+        "cache": {"hits": 0, "misses": misses},
+        **kw,
+    }
+    (d / "result.json").write_text(json.dumps(r))
+    copy = root / "results" / "benchmark" / "test_public" / task
+    copy.mkdir(parents=True, exist_ok=True)
+    (copy / f"{run_dir}.json").write_text(json.dumps(r))  # the published copy: not counted twice
+
+
+def test_backfill_splits_running_totals_per_task_and_detects_new_processes(tmp_path, capsys):
+    root = tmp_path / "pilot"
+    # process 1: survey then chess (running totals), process 2: wordle (total falls),
+    # process 3: quick_draw (total rises, but by fewer requests than its cache misses)
+    _legacy_result(root, "1_survey", "survey", "2026-12-11T10:00:00+00:00", (100, 1000, 500), 50)
+    _legacy_result(root, "2_chess", "chess", "2026-12-11T10:05:00+00:00", (110, 1500, 8500), 10)
+    _legacy_result(root, "3_wordle", "wordle", "2026-12-11T11:00:00+00:00", (20, 200, 400), 20)
+    _legacy_result(root, "4_qd", "quick_draw", "2026-12-11T12:00:00+00:00", (30, 300, 900), 30)
+    _legacy_result(root, "5_new", "typos", "2026-12-11T13:00:00+00:00", (5, 5, 5), 5, task_usage={})
+    rows = {r["task"]: r for r in task_usage_from_results(sorted(root.rglob("*.json")))}
+    assert set(rows) == {"survey", "chess", "wordle", "quick_draw"}  # newer results: skipped
+    assert (rows["survey"]["requests"], rows["survey"]["output_tokens"]) == (100, 500)
+    assert (rows["chess"]["requests"], rows["chess"]["output_tokens"]) == (10, 8000)
+    assert (rows["wordle"]["requests"], rows["quick_draw"]["requests"]) == (20, 30)
+    assert rows["chess"]["source"] == "2_chess"
+    # the CLI writes them into the cache, and a second backfill replaces rather than adds
+    cache_path = tmp_path / "c.sqlite"
+    for _ in range(2):
+        assert main(["backfill-usage", str(root), "--cache", str(cache_path)]) == 0
+    assert "4 task row(s) written" in capsys.readouterr().out
+    cache = SampleCache(cache_path)
+    obs = ObservedUsage.from_cache(cache, "anthropic:m")
+    chess = obs.lookup("chess", "be_one")
+    assert (chess.in_per_request, chess.out_per_request, chess.level) == (50, 800, "task")
+    assert obs.by_task["survey"].requests == 100
+    assert main(["backfill-usage", str(tmp_path / "missing")]) == 1
 
 
 # ---- CLI + leaderboard -----------------------------------------------------------------------

@@ -7,6 +7,11 @@ reusing stale outputs; everything else that matters is in the key explicitly.
 
 One SQLite file (WAL mode) so several runs can share it. Default: runs/cache/samples.sqlite,
 override with NSB_CACHE or --cache.
+
+Paid samples also record what they cost (requests, input and output tokens; table `usage`), so
+the cost guard can estimate a later run of the same model and settings from measured output
+lengths instead of guessing (nsb.eval.cost.ObservedUsage). Results written before this was
+recorded can be backfilled per task with `nsb backfill-usage` (table `task_usage`).
 """
 
 from __future__ import annotations
@@ -37,6 +42,35 @@ CREATE TABLE IF NOT EXISTS samples (
 )
 """
 KV_SCHEMA = "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+USAGE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS usage (
+    model TEXT NOT NULL,
+    task TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    k INTEGER NOT NULL,
+    temperature REAL NOT NULL,
+    prompt_hash TEXT NOT NULL,
+    requests INTEGER NOT NULL,
+    input_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    PRIMARY KEY (model, task, item_id, mode, k, temperature, prompt_hash)
+)
+"""
+TASK_USAGE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS task_usage (
+    model TEXT NOT NULL,
+    task TEXT NOT NULL,
+    source TEXT NOT NULL,
+    requests INTEGER NOT NULL,
+    input_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    PRIMARY KEY (model, task, source)
+)
+"""
+
+# (task, mode or None for a whole-task row, requests, input_tokens, output_tokens)
+UsageRow = tuple[str, str | None, int, int, int]
 
 
 def default_path() -> Path:
@@ -63,6 +97,8 @@ class SampleCache:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute(SCHEMA)
         self._db.execute(KV_SCHEMA)
+        self._db.execute(USAGE_SCHEMA)
+        self._db.execute(TASK_USAGE_SCHEMA)
         self._db.commit()
         self.hits = 0
         self.misses = 0
@@ -114,6 +150,49 @@ class SampleCache:
             self._db.execute("INSERT OR REPLACE INTO kv VALUES (?,?)", (key, json.dumps(value)))
             self._db.commit()
 
+    def put_usage(
+        self, key: SampleKey, requests: int, input_tokens: int, output_tokens: int
+    ) -> None:
+        """What drawing the samples under `key` cost (paid models)."""
+        with self._lock:
+            self._db.execute(
+                "INSERT OR REPLACE INTO usage VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (*astuple(key), int(requests), int(input_tokens), int(output_tokens)),
+            )
+            self._db.commit()
+
+    def put_task_usage(
+        self,
+        model: str,
+        task: str,
+        source: str,
+        requests: int,
+        input_tokens: int,
+        output_tokens: int,
+    ) -> None:
+        """A whole task's usage from one earlier run (`nsb backfill-usage`); `source` names
+        the run, so backfilling it again replaces the row."""
+        with self._lock:
+            self._db.execute(
+                "INSERT OR REPLACE INTO task_usage VALUES (?,?,?,?,?,?)",
+                (model, task, source, int(requests), int(input_tokens), int(output_tokens)),
+            )
+            self._db.commit()
+
+    def usage_rows(self, model: str) -> list[UsageRow]:
+        """Every recorded cost for `model` (a cache id): per sample key, then per task."""
+        with self._lock:
+            keyed = self._db.execute(
+                "SELECT task, mode, requests, input_tokens, output_tokens FROM usage WHERE model=?",
+                (model,),
+            ).fetchall()
+            tasks = self._db.execute(
+                "SELECT task, NULL, requests, input_tokens, output_tokens FROM task_usage "
+                "WHERE model=?",
+                (model,),
+            ).fetchall()
+        return [tuple(r) for r in keyed + tasks]  # type: ignore[misc]
+
     def close(self) -> None:
         self._db.close()
 
@@ -143,6 +222,12 @@ class NullCache:
 
     def contains(self, key: SampleKey) -> bool:
         return False
+
+    def put_usage(self, key: SampleKey, *counts: int) -> None:
+        pass
+
+    def usage_rows(self, model: str) -> list[UsageRow]:
+        return []
 
     def close(self) -> None:
         pass
