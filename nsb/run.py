@@ -361,6 +361,7 @@ SUMMARY_COLS = (
     ("Crowd-P", "be_crowd.personas"),
     ("Crowd-T", "be_crowd.temperature"),
     ("Be-One", "be_one"),
+    ("Realism", "be_one_realism"),
     ("Excel", "excel"),
     ("Gap", "know_be_gap"),
     ("Range", "range"),
@@ -391,7 +392,7 @@ def print_summary(results: list[dict[str, Any]]) -> None:
     for r in results:
         cells, counts = [], []
         for _, key in SUMMARY_COLS:
-            e = r["scores"]["all"][key]
+            e = r["scores"]["all"].get(key) or {"value": None}  # older results lack new scores
             if e["value"] is None:
                 cells.append(f"{'-':>15s}")
                 counts.append(" " * 15)

@@ -17,6 +17,7 @@ item values. Derived scores, per task:
                    ones that have a Know and a (primary) Crowd score, in the same resample
     range        = harmonic_mean(be, excel)              (tasks with Excel only)
     crowd_delta  = be_crowd.personas - be_crowd.temperature
+    be_one_realism = Be-One realism (nsb.eval.realism), next to Be-One, not in the NSB score
 
 Across tasks every task weighs the same: each score is the mean of the task-level scores over
 the tasks that have it.
@@ -48,7 +49,7 @@ from typing import Any
 import numpy as np
 
 from nsb.eval.normalize import CLIP_HIGH, MIN_SPAN, usable_bounds
-from nsb.eval.registry import SCORE_KEYS
+from nsb.eval.registry import COLUMNS
 
 SCORE_NAMES = (
     "nsb",
@@ -57,6 +58,7 @@ SCORE_NAMES = (
     "be_crowd.personas",
     "crowd_delta",
     "be_one",
+    "be_one_realism",
     "excel",
     "know_be_gap",
     "range",
@@ -90,6 +92,7 @@ def score_keys(name: str, primary: str) -> tuple[str, ...]:
         "be_crowd.personas": ("be_crowd.personas",),
         "crowd_delta": ("be_crowd.temperature", "be_crowd.personas"),
         "be_one": ("be_one",),
+        "be_one_realism": ("be_one_realism",),
         "excel": ("excel",),
         "know_be_gap": ("know", crowd),
         "range": (crowd, "be_one", "excel"),
@@ -112,7 +115,7 @@ def _nanmean(x: np.ndarray, axis: int) -> np.ndarray:
 
 
 class TaskData:
-    """One (model, task) result as a matrix: items x SCORE_KEYS, NaN where not scored."""
+    """One (model, task) result as a matrix: items x COLUMNS, NaN where not scored."""
 
     def __init__(
         self,
@@ -127,15 +130,15 @@ class TaskData:
     ) -> None:
         n = len(values)
         self.V = np.array(
-            [[np.nan if v.get(k) is None else float(v[k]) for k in SCORE_KEYS] for v in values],
+            [[np.nan if v.get(k) is None else float(v[k]) for k in COLUMNS] for v in values],
             dtype=float,
-        ).reshape(n, len(SCORE_KEYS))
+        ).reshape(n, len(COLUMNS))
         # per-item raw score and (floor, ceiling) where the bounds are per item
         self.R, self.FL, self.CE = (np.full_like(self.V, np.nan) for _ in range(3))
         for i in range(n):
             r = (raw[i] if raw is not None else None) or {}
             b = (bounds[i] if bounds is not None else None) or {}
-            for j, k in enumerate(SCORE_KEYS):
+            for j, k in enumerate(COLUMNS):
                 lo_hi = b.get(k)
                 if np.isnan(self.V[i, j]) or r.get(k) is None or not lo_hi or None in lo_hi:
                     continue
@@ -167,8 +170,8 @@ class TaskData:
             uniq, inv = np.array([], dtype=str), np.array([], dtype=int)
         self.cluster_names = uniq
         mask = ~np.isnan(self.V)
-        self.S = np.zeros((len(uniq), len(SCORE_KEYS)))
-        self.N = np.zeros((len(uniq), len(SCORE_KEYS)))
+        self.S = np.zeros((len(uniq), len(COLUMNS)))
+        self.N = np.zeros((len(uniq), len(COLUMNS)))
         np.add.at(self.S, inv, np.where(mask, self.V, 0.0))
         np.add.at(self.N, inv, mask.astype(float))
         # a column is normalized after averaging when every item in it has raw score and bounds
@@ -185,14 +188,11 @@ class TaskData:
         if crowd_key is None:  # the primary strategy, unless the task has no scores under it
             crowd_key = f"be_crowd.{self.primary}"
             other = f"be_crowd.{FALLBACK_CROWD}"
-            if (
-                not mask[:, SCORE_KEYS.index(crowd_key)].any()
-                and mask[:, SCORE_KEYS.index(other)].any()
-            ):
+            if not mask[:, COLUMNS.index(crowd_key)].any() and mask[:, COLUMNS.index(other)].any():
                 crowd_key = other
         self.crowd_key = crowd_key
         # Know and the Crowd column again, over the items that have both (paired gap)
-        k, c = SCORE_KEYS.index("know"), SCORE_KEYS.index(self.crowd_key)
+        k, c = COLUMNS.index("know"), COLUMNS.index(self.crowd_key)
         both = mask[:, k] & mask[:, c]
         keep = np.zeros_like(mask)
         keep[:, k] = keep[:, c] = both
@@ -241,6 +241,7 @@ class TaskData:
             "be_crowd.personas": cols["be_crowd.personas"],
             "crowd_delta": cols["be_crowd.personas"] - cols["be_crowd.temperature"],
             "be_one": cols["be_one"],
+            "be_one_realism": cols["be_one_realism"],
             "excel": cols["excel"],
             "know_be_gap": paired["know"] - paired[self.crowd_key],
             "range": harmonic_mean(be, cols["excel"]),
@@ -256,14 +257,12 @@ class TaskData:
             span = mc - mf
             normed = np.where(span >= MIN_SPAN, (mr - mf) / span, np.nan)
         normed = np.clip(normed, 0.0, CLIP_HIGH)  # NaN stays NaN
-        cols = {
-            k: (normed[:, i] if self.ratio[i] else means[:, i]) for i, k in enumerate(SCORE_KEYS)
-        }
+        cols = {k: (normed[:, i] if self.ratio[i] else means[:, i]) for i, k in enumerate(COLUMNS)}
         for key, (floor, ceiling) in self.task_bounds.items():  # per-task normalization
             col = "be_crowd.temperature" if key == "be_crowd" else key
-            targets = [c for c in SCORE_KEYS if c == col or c.startswith(f"{key}.")]
+            targets = [c for c in COLUMNS if c == col or c.startswith(f"{key}.")]
             for c in targets:
-                if self.ratio[SCORE_KEYS.index(c)]:  # already normalized from per-item bounds
+                if self.ratio[COLUMNS.index(c)]:  # already normalized from per-item bounds
                     continue
                 if not usable_bounds(floor, ceiling):  # no span: no normalized score, not 0/1.2
                     cols[c] = np.full_like(cols[c], np.nan)
@@ -273,7 +272,7 @@ class TaskData:
 
     def counts(self, name: str) -> tuple[int, int, int]:
         """(items, clusters, fewest clusters behind any one of its columns) for a score here."""
-        idx = [SCORE_KEYS.index(k) for k in score_keys(name, self.crowd_strategy)]
+        idx = [COLUMNS.index(k) for k in score_keys(name, self.crowd_strategy)]
         if not len(self.V):
             return 0, 0, 0
         present = ~np.isnan(self.V[:, idx])
@@ -291,7 +290,7 @@ class TaskData:
             at_point = N.sum(axis=0) > 0
             idx = [
                 i
-                for i in (SCORE_KEYS.index(k) for k in score_keys(name, self.crowd_strategy))
+                for i in (COLUMNS.index(k) for k in score_keys(name, self.crowd_strategy))
                 if at_point[i]
             ]
             out[name] = np.all(present[:, idx], axis=1) if idx else np.ones(len(W), dtype=bool)
