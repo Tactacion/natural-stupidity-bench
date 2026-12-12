@@ -1804,6 +1804,8 @@ def test_held_back_refusals_hold_for_both_spellings(tmp_path, capsys, arg):
     assert "never published" in capsys.readouterr().out
     assert main(["compare", "a", "b", "--results", results, "--split", "test_publik"]) == 1
     assert "unknown split" in capsys.readouterr().out
+    assert main(["sim2real", "--results", results, "--split", arg]) == 1  # the board's rule
+    assert "never published" in capsys.readouterr().out
 
 
 def test_compare_finds_multi_split_results_under_either_spelling(tmp_path, capsys):
