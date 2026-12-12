@@ -14,12 +14,13 @@ A file whose `status` is `placeholder` holds no runnable models yet (e.g. sim2re
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from nsb import paths
-from nsb.models import parse_spec, provider_info
+from nsb.models import PROVIDERS, parse_spec, provider_info
 
 CONFIG_DIR = paths.ROOT / "configs" / "models"
 PRICES_FILE = CONFIG_DIR / "prices.yaml"
@@ -59,6 +60,33 @@ def infer_family(spec: str) -> str:
     base = name.rsplit("/", 1)[-1].lower()
     base = re.sub(r"(?:^|[-_.])(instruct|chat|it)(?=$|[-_.])", "", base)
     return base or name.lower()
+
+
+CLAUDE_ONLY = (
+    "CLAUDE-ONLY PILOT: every model here is Claude; results do not generalize to other families"
+)
+
+
+def vendor(spec: str) -> str | None:
+    """The model maker's family of a language-model spec ('claude', 'qwen', 'gpt', ...), or None
+    for reference baselines and engines (stub, maia3), which are no model family."""
+    provider, _, name = spec.partition(":")  # any string: results can name unknown providers
+    info = PROVIDERS.get(provider)
+    if info is not None and info.kind == "native":
+        return None
+    low = (name or provider).lower()
+    if provider == "anthropic" or re.search(r"(^|/)claude", low):
+        return "claude"
+    head = low.rsplit("/", 1)[-1]
+    m = re.match(r"[a-z]+", head)
+    return m.group(0) if m else provider
+
+
+def scope(specs: Iterable[str]) -> str | None:
+    """CLAUDE_ONLY when every language model among `specs` is Claude (reference baselines
+    don't count), else None. Derived from the specs each time, never set per run."""
+    families = {vendor(s) for s in specs} - {None}
+    return CLAUDE_ONLY if families == {"claude"} else None
 
 
 def make_entry(spec: str, **over: Any) -> ModelEntry:
