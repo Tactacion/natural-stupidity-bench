@@ -1,7 +1,5 @@
 $who
 ---
-You meant to write this:
-
-$text
+$label you meant to write: $text
 
 $ask
