@@ -469,7 +469,8 @@ function drawTable(rs) {
           td.append(el("span", { class: "tag", title: "score changes with the human crowd's share format: " + r.m.format_sensitive.join(", ") }, "format-sensitive"));
         if (!r.m.reference && (r.m.sampling || []).length) {
           const greedy = r.m.sampling.some((s) => s.includes("greedy"));
-          td.append(el("span", { class: "tag", title: "sampling settings (Crowd-Default: the model's own defaults):\n" + r.m.sampling.join("\n") }, greedy ? "greedy default" : "sampling"));
+          const why = greedy ? "\nIts default decoding is greedy: its 20 Crowd-Default samples are one answer, so its Crowd-Default is low by construction; Crowd-P is the fair comparison." : "";
+          td.append(el("span", { class: "tag", title: "sampling settings (Crowd-Default: the model's own defaults):\n" + r.m.sampling.join("\n") + why }, greedy ? "greedy default" : "sampling"));
         }
       } else if (c.key === "variant") {
         td.textContent = VARIANT.get(variantOf(r.m)).name;
