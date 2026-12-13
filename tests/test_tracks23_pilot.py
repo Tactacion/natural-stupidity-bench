@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from nsb import paths
+from nsb.models.base import Usage
 
 
 def _pilot():
@@ -167,3 +169,68 @@ def test_track2_evidence_marks(pilot):
     assert stats["floor"] == ["lazy_chess-02"]
     assert stats["refusals"] == {("Sonnet", "chess"): 1}
     assert "Sonnet 1 (chess 1)" in pilot._refusal_line(stats["refusals"])
+
+
+class FakeModel:
+    """Records the temperature each request asks for; answers with an empty reply."""
+
+    def __init__(self, temps: list):
+        self.temps = temps
+        self.usage = Usage()
+        self.sample_stats = {"empty": 0, "refused": 0, "truncated": 0}
+
+    def sample(self, prompt, *, k, temperature, item=None, task=None):
+        self.temps.append(temperature)
+        self.usage.add(10, 5)
+        return [""] * k
+
+    def sampling(self, temperature):
+        sent = {} if temperature is None else {"temperature": temperature}
+        return {"policy": "default" if temperature is None else "temperature", "params_sent": sent}
+
+
+def test_pilot_asks_for_default_sampling_and_records_it(pilot, tmp_path, monkeypatch):
+    import nsb.models
+
+    temps: list = []
+    monkeypatch.setattr(nsb.models, "load_model", lambda *a, **k: FakeModel(temps))
+    spec = "anthropic:claude-haiku-5-5"
+    args = SimpleNamespace(model=[spec], effort="low", k=1, concurrency=2, max_usd=1.0)
+    items = pilot.load_items(["lazy_bones"], 1)[:2]
+    pilot.sample_all(args, items, {spec: {"input": 0.1, "output": 0.5}})
+    rows = pilot.read_jsonl(tmp_path / "responses.jsonl")
+    assert len(rows) == 2 and temps == [None, None]  # Crowd-Default: no temperature is sent
+    assert all(r["sampling"] == {"policy": "default", "params_sent": {}} for r in rows)
+
+
+def test_transplant_pilot_keeps_the_other_half_and_never_asks_twice(tmp_path, monkeypatch):
+    path = paths.TRACKS / "happy_accidents" / "transplant" / "pilot.py"
+    spec = importlib.util.spec_from_file_location("tx_pilot_run", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "OUT", tmp_path)
+    import nsb.models
+
+    temps: list = []
+    monkeypatch.setattr(nsb.models, "load_model", lambda *a, **k: FakeModel(temps))
+    sonnet = {
+        "id": "x",
+        "model": "claude-sonnet-5-5",
+        "sample": 0,
+        "kind": "glue_word",
+        "usage": {"input_tokens": 1, "output_tokens": 2},
+        "error": None,
+        "response": "kept",
+    }
+    (tmp_path / "responses.jsonl").write_text(json.dumps(sonnet) + "\n")
+    go = ["--run", "--i-approve-20-paid-requests", "--generators"]
+    assert mod.main([*go, "claude-sonnet-5-5"]) == 2 and not temps  # already answered
+    assert mod.main([*go, "openai/gpt-6.2-sol"]) == 0
+    rows = mod.read_rows(tmp_path / "responses.jsonl")
+    assert rows[0] == sonnet  # the other half's replies are kept
+    gpt = [r for r in rows if r["model"] == "openai/gpt-6.2-sol"]
+    assert len(gpt) == 10 and temps == [None] * 10  # default sampling, as for Sonnet
+    assert all(r["sampling"]["policy"] == "default" for r in gpt)
+    summary = json.loads((tmp_path / "summary.json").read_text())
+    assert summary["requests"] == 11 and summary["reestimate_note"] is None
+    assert mod.main([*go, "openai/gpt-6.2-sol"]) == 2 and len(temps) == 10  # never twice
