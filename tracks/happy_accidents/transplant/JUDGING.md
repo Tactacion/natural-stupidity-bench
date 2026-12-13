@@ -123,8 +123,12 @@ How the estimate was made:
   API.
 - Output tokens per response are an assumption that includes thinking: drawing 1,800, code 1,500,
   chess 700, everyday 600, Wordle 500, ladder 400, glue 350.
-- Run the 20-request pilot (`pilot.py`, approved, to be run when the user is back) first to check
-  them. It measures real token counts and re-estimates this table.
+- The 20-request pilot (`pilot.py`, approved) checks them. It measures real token counts and
+  re-estimates this table. Its claude-sonnet-5-5 half ran on 2026-12-11 (Claude-only pilot:
+  10 requests at low effort, $0.05). Mean output tokens: chess 955, drawing 522, code 346,
+  glue 242, everyday 231, ladder 72. The openai/gpt-6.2-sol half waits for the OpenRouter key
+  and the user's go-ahead. Until it runs, the re-estimate assumes GPT-6.2 writes as much as
+  Sonnet.
 - The full run needs its own approval.
 
 ## Sample size
