@@ -5,6 +5,7 @@ Nothing here downloads weights, imports torch/vllm/mlx, or opens a network conne
 
 from __future__ import annotations
 
+import json
 import socket
 import sys
 import types
@@ -16,8 +17,15 @@ import pytest
 from nsb.eval.dummy import toy_arithmetic
 from nsb.eval.prompting import ExemplarPool, build_prompt
 from nsb.models.anthropic_api import AnthropicModel
-from nsb.models.base import Prompt, cache_id, cut_at_stop
-from nsb.models.local_hf import NEUTRAL_SAMPLING, HFModel, encode_prompt
+from nsb.models.base import DEFAULT_SAMPLING_KEY, Prompt, cache_id, cut_at_stop
+from nsb.models.local_hf import (
+    LIBRARY_DEFAULTS,
+    NEUTRAL_SAMPLING,
+    HFModel,
+    encode_prompt,
+    read_generation_config,
+    resolve_default_sampling,
+)
 from nsb.models.openai_api import OpenAIChatModel, OpenRouterBaseModel, OpenRouterChatModel
 from nsb.models.stub import StubModel
 
@@ -133,6 +141,37 @@ def test_openai_one_request_with_n_choices():
     assert req["messages"][0]["role"] == "system"
 
 
+def test_api_adapters_send_no_sampling_parameter_by_default():
+    """Crowd-Default: the provider's own sampling; only an experiment sends a temperature."""
+    rec = Recorder(
+        lambda **kw: NS(choices=[NS(message=NS(content="56"))] * kw.get("n", 1), usage=None)
+    )
+    m = OpenAIChatModel("gpt-x", allow_paid=True, client=NS(chat=NS(completions=rec)))
+    assert m.generate(toy_prompt(), 2, None) == ["56", "56"]
+    assert not {"temperature", "top_p", "top_k"} & set(rec.calls[-1])
+    rec2 = Recorder(lambda **kw: NS(choices=[NS(message=NS(content="x"))], usage=None))
+    r = OpenRouterChatModel("meta/llama", allow_paid=True, client=NS(chat=NS(completions=rec2)))
+    r.generate(toy_prompt(), 2, None)
+    assert all(not {"temperature", "top_p"} & set(c) for c in rec2.calls)
+    rec_s = m.sampling(None)
+    assert rec_s["policy"] == "default" and rec_s["params_sent"] == {}
+    assert rec_s["sdk"] is None or rec_s["sdk"].startswith("openai ")
+    assert r.sampling(0.7)["params_sent"] == {"temperature": 0.7, "top_p": 1.0}
+    # new requests, new keys: an omitted temperature is not the old explicit 1.0
+    assert OpenAIChatModel.cache_temperature(None) == DEFAULT_SAMPLING_KEY < 0
+    assert OpenAIChatModel.cache_temperature(1.0) == 1.0
+
+
+def test_claude_keeps_its_cache_keys_and_records_the_api_version():
+    m = AnthropicModel("claude-haiku-5-5", allow_paid=True)
+    assert AnthropicModel.cache_temperature(None) == 1.0  # never sent: the samples never changed
+    rec = m.sampling(None)
+    assert rec["policy"] == "default" and rec["params_sent"] == {}
+    assert "no sampling parameters sent" in rec["source"]
+    if rec["sdk"]:  # the api extra is installed
+        assert rec["sdk"].startswith("anthropic ") and rec["api_version"]
+
+
 def test_openrouter_chat_one_request_per_sample():
     rec = Recorder(lambda **kw: NS(choices=[NS(message=NS(content="x"))], usage=None))
     m = OpenRouterChatModel(
@@ -200,7 +239,73 @@ def test_hf_generation_kwargs_are_neutral():
     m.chat = True
     kw = m.generation_kwargs(p, 20, 1.0)
     assert "stop_strings" not in kw and kw["max_new_tokens"] == p.chat_max_tokens
-    assert m.generation_kwargs(p, 1, 0.0)["do_sample"] is False
+    greedy = m.generation_kwargs(p, 20, 0.0)
+    assert greedy["do_sample"] is False and greedy["num_return_sequences"] == 1
+
+
+QWEN_INSTRUCT = {  # Qwen/Qwen2.5-7B-Instruct's generation_config.json
+    "bos_token_id": 151643,
+    "do_sample": True,
+    "eos_token_id": [151645, 151643],
+    "repetition_penalty": 1.05,
+    "temperature": 0.7,
+    "top_p": 0.8,
+    "top_k": 20,
+}
+QWEN_BASE = {"bos_token_id": 151643, "do_sample": False, "max_new_tokens": 2048}
+
+
+def _checkpoint(tmp_path, config: dict | None):
+    d = tmp_path / "ckpt"
+    d.mkdir(parents=True, exist_ok=True)
+    if config is not None:
+        (d / "generation_config.json").write_text(json.dumps(config))
+    return str(d)
+
+
+def test_default_sampling_reads_the_checkpoint_as_transformers_does(tmp_path):
+    got = resolve_default_sampling(QWEN_INSTRUCT)
+    assert got == {
+        "do_sample": True, "temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": None,
+        "repetition_penalty": 1.05,
+    }  # fmt: skip
+    assert resolve_default_sampling(QWEN_BASE)["do_sample"] is False  # greedy base model
+    assert resolve_default_sampling({}) == {**LIBRARY_DEFAULTS, "do_sample": False}
+    assert resolve_default_sampling({"do_sample": True, "temperature": 0})["do_sample"] is False
+    assert read_generation_config(_checkpoint(tmp_path, None)) == ({}, None)
+    cfg, where = read_generation_config(_checkpoint(tmp_path, QWEN_INSTRUCT))
+    assert cfg["top_k"] == 20 and where.endswith("generation_config.json")
+
+
+def _hf(tmp_path, config, chat=True, option=True):
+    m = HFModel.__new__(HFModel)  # skip __init__: no torch, no weights
+    m.name, m.chat, m.pad_id, m.tokenizer = "Qwen/Qwen2.5-7B-Instruct", chat, 0, FakeTokenizer()
+    m._use_generation_config(_checkpoint(tmp_path, config) if option else None, None)
+    return m
+
+
+def test_hf_default_sampling_is_the_checkpoints_own(tmp_path):
+    m = _hf(tmp_path, QWEN_INSTRUCT)
+    kw = m.generation_kwargs(toy_prompt(), 20, None)
+    assert kw["do_sample"] is True and kw["num_return_sequences"] == 20
+    assert (kw["temperature"], kw["top_p"], kw["top_k"]) == (0.7, 0.8, 20)
+    assert kw["repetition_penalty"] == 1.05 and kw["min_p"] == 0.0
+    rec = m.sampling(None)
+    assert rec["policy"] == "default" and rec["greedy"] is False
+    assert rec["resolved"]["temperature"] == 0.7 and rec["source"].endswith("config.json")
+    assert rec["from_file"] == ["do_sample", "repetition_penalty", "temperature", "top_k", "top_p"]
+    exp = m.sampling(1.0)  # the experiment: temperature and nothing else
+    assert exp["policy"] == "temperature" and exp["params_sent"]["top_k"] == 0
+
+
+def test_hf_greedy_default_draws_one_sequence_and_says_so(tmp_path):
+    m = _hf(tmp_path, QWEN_BASE, chat=False)
+    kw = m.generation_kwargs(toy_prompt(), 20, None)
+    assert kw["do_sample"] is False and kw["num_return_sequences"] == 1
+    assert kw["repetition_penalty"] == 1.0
+    assert m.sampling(None)["greedy"] is True
+    none = _hf(tmp_path / "x", None, option=True)  # no generation_config.json at all
+    assert none.sampling(None)["source"].startswith("no generation_config.json")
 
 
 def test_vllm_ignores_checkpoint_generation_config(monkeypatch):
@@ -237,15 +342,55 @@ def test_vllm_ignores_checkpoint_generation_config(monkeypatch):
     assert "prompt_token_ids" in seen["prompts"][0]  # token ids, so BOS is under our control
 
 
-def test_mlx_uses_neutral_sampler(monkeypatch):
+def test_vllm_default_sampling_matches_transformers(monkeypatch, tmp_path):
     seen: dict = {}
+
+    class FakeLLM:
+        def __init__(self, **kw):
+            pass
+
+        def get_tokenizer(self):
+            return FakeTokenizer()
+
+        def generate(self, prompts, sp, use_tqdm=False):
+            seen.setdefault("sp", []).append(sp)
+            return [NS(outputs=[NS(text=" 56") for _ in range(sp.n)])]
+
+    class FakeSamplingParams:
+        def __init__(self, **kw):
+            self.__dict__.update(kw)
+
+    monkeypatch.setitem(
+        sys.modules, "vllm", types.SimpleNamespace(LLM=FakeLLM, SamplingParams=FakeSamplingParams)
+    )
+    from nsb.models.local_hf import VLLMModel
+
+    gc = _checkpoint(tmp_path, QWEN_INSTRUCT)
+    m = VLLMModel("mlx-or-hf/whatever", chat=True, generation_config=gc)
+    m.generate(toy_prompt(), 3, None)
+    sp = seen["sp"][-1]
+    assert (sp.n, sp.temperature, sp.top_p, sp.top_k, sp.repetition_penalty) == (
+        3, 0.7, 0.8, 20, 1.05,
+    )  # fmt: skip
+    g = VLLMModel("x", chat=False, generation_config=_checkpoint(tmp_path / "b", QWEN_BASE))
+    assert g.generate(toy_prompt(), 3, None) == [" 56"] * 3  # greedy: one draw, repeated
+    assert seen["sp"][-1].n == 1 and seen["sp"][-1].temperature == 0.0
+
+
+def _fake_mlx(monkeypatch) -> dict:
+    seen: dict = {"calls": 0}
 
     def make_sampler(**kw):
         seen["sampler"] = kw
         return "sampler"
 
-    def stream_generate(model, tok, prompt, max_tokens, sampler):
-        seen["prompt"] = prompt
+    def make_logits_processors(**kw):
+        seen["processors"] = kw
+        return ["rep"]
+
+    def stream_generate(model, tok, prompt, max_tokens, sampler, logits_processors=None):
+        seen["prompt"], seen["lp"] = prompt, logits_processors
+        seen["calls"] += 1
         for piece in [" 5", "6", "\n", "Q:"]:
             yield NS(text=piece)
 
@@ -254,14 +399,43 @@ def test_mlx_uses_neutral_sampler(monkeypatch):
     fake.stream_generate = stream_generate
     sample_utils = types.ModuleType("mlx_lm.sample_utils")
     sample_utils.make_sampler = make_sampler
+    sample_utils.make_logits_processors = make_logits_processors
     monkeypatch.setitem(sys.modules, "mlx_lm", fake)
     monkeypatch.setitem(sys.modules, "mlx_lm.sample_utils", sample_utils)
+    return seen
+
+
+def test_mlx_experiment_uses_neutral_sampler(monkeypatch):
+    seen = _fake_mlx(monkeypatch)
     from nsb.models.local_mlx import MLXModel
 
     m = MLXModel("mlx-community/x", chat=False)
     assert m.generate(toy_prompt(), 2, 1.0) == [" 56", " 56"]
-    assert seen["sampler"] == {"temp": 1.0, "top_p": 0.0, "min_p": 0.0, "top_k": 0}
+    # temperature and truncation run in the warper (transformers' order); mlx-lm draws at T=1
+    assert seen["sampler"] == {"temp": 1.0}
+    (warp,) = seen["lp"]
+    assert callable(warp) and "processors" not in seen and seen["calls"] == 2
     assert seen["prompt"][0] == FakeTokenizer.bos
+
+
+def test_mlx_default_sampling_from_the_source_repo(monkeypatch, tmp_path):
+    """mlx-community conversions drop generation_config.json: the option names the source."""
+    seen = _fake_mlx(monkeypatch)
+    from nsb.models.local_mlx import MLXModel
+
+    gc = _checkpoint(tmp_path, QWEN_INSTRUCT)
+    m = MLXModel("mlx-community/Qwen2.5-7B-Instruct-4bit", chat=False, generation_config=gc)
+    m.generate(toy_prompt(), 2, None)
+    assert seen["sampler"] == {"temp": 1.0}
+    assert seen["lp"][0] == "rep" and callable(seen["lp"][1])  # penalty first, as transformers
+    assert seen["processors"]["repetition_penalty"] == 1.05
+    assert seen["processors"]["repetition_context_size"] > len(seen["prompt"])  # whole context
+    assert m.sampling(None)["source"] == gc + "/generation_config.json"
+    g = MLXModel("mlx-community/x", chat=False, generation_config=_checkpoint(tmp_path / "b", {}))
+    seen["calls"] = 0
+    assert g.generate(toy_prompt(), 3, None) == [" 56"] * 3  # no file: greedy, drawn once
+    assert seen["calls"] == 1 and seen["sampler"] == {"temp": 0.0} and seen["lp"] is None
+    assert g.sampling(None)["greedy"] is True
 
 
 # ---- stub, helpers ---------------------------------------------------------------------------
@@ -357,7 +531,10 @@ def test_maia_runs_through_the_harness_interface():
     out = m.generate(prompt, 3, 1.0)
     board = chess.Board(item.prompt_inputs["fen"])
     assert len(out) == 3 and all(board.parse_san(s) in board.legal_moves for s in out)
-    assert eng.options["Temperature"] == "1.0" and eng.options["SelfElo"] > 0
+    assert eng.options["Temperature"] == "1.0" and eng.options["SelfElo"] > 0  # experiment
+    m.generate(prompt, 2, None)  # default: the engine's own settings, none set
+    assert "Temperature" not in eng.options and "TopP" not in eng.options
+    assert m.sampling(None)["params_sent"] == {} and "engine defaults" in m.sampling(None)["source"]
     with pytest.raises(ValueError):
         m.generate(toy_prompt(), 1, 1.0)  # chess only
     m.close()

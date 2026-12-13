@@ -13,8 +13,12 @@ openai:<model id>                      OpenAI chat completions                  
 openrouter:<model id>                  OpenRouter chat completions                          (PAID)
 openrouter-base:<model id>             OpenRouter text completions (base models)            (PAID)
 
-All local backends decode identically: temperature T (default 1.0), no top-p/top-k/min-p, no
-repetition penalty, and the model's own generation_config defaults are ignored.
+Sampling (user decision, 2026-12-12): every model runs at its own DEFAULT settings unless a run
+asks for a fixed-temperature experiment (`--temperature T`). API adapters then send no sampling
+parameter; local backends decode with the checkpoint's generation_config.json (option
+`generation_config: <repo or dir>` where a conversion dropped it), resolved once and passed
+explicitly so transformers, vLLM and mlx-lm decode alike. An experiment decodes at T with no
+top-p/top-k/min-p and no repetition penalty. Every result records the settings (`sampling`).
 """
 
 from __future__ import annotations
@@ -39,6 +43,7 @@ __all__ = [
     "PaidCallRefused",
     "Prompt",
     "ProviderInfo",
+    "adapter_class",
     "cut_at_stop",
     "load_model",
     "provider_info",
@@ -112,6 +117,13 @@ def parse_spec(spec: str) -> tuple[str, str]:
 def provider_info(spec: str) -> ProviderInfo:
     """Look a spec up without constructing it (so no SDK import, no API key, no weights)."""
     return PROVIDERS[parse_spec(spec)[0]]
+
+
+def adapter_class(spec: str) -> type[ModelAdapter]:
+    """The adapter class for `spec`, imported but not constructed (no key, no weights): for its
+    class-level policy (temperature handling, cache keys) before anything is paid for."""
+    mod_name, _, cls_name = provider_info(spec).target.partition(":")
+    return getattr(importlib.import_module(mod_name), cls_name)
 
 
 def swap_backend(spec: str, backend: str | None) -> str:

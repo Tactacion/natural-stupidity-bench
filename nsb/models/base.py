@@ -1,5 +1,11 @@
 """Model adapter interface: `generate(prompt, n, temperature) -> list[str]`.
 
+`temperature=None` (the default everywhere) is Crowd-Default sampling: the model's own default
+settings. API adapters send no sampling parameter; local adapters decode with the checkpoint's
+generation_config.json. A number is an explicit fixed-temperature experiment, refused by models
+that reject temperature. Each adapter reports what it did in `sampling()`, which every result
+records (user decision, 2026-12-12).
+
 Every adapter receives the same `Prompt`, which carries both renderings of one item:
 
 * `messages`: chat turns (system / user / assistant), for instruct and API chat models
@@ -29,6 +35,22 @@ Message = tuple[str, str]  # (role, content); role in {"system", "user", "assist
 RUNTIME_OPTIONS = frozenset(
     {"concurrency", "device", "gpu_memory_utilization", "max_model_len", "tensor_parallel_size"}
 )
+
+# The `temperature` field of a sample-cache key for samples drawn at the model's own default
+# settings (Crowd-Default). No real temperature is negative, so these keys never meet a
+# fixed-temperature experiment's.
+DEFAULT_SAMPLING_KEY = -1.0
+PROVIDER_DEFAULT = "provider default; no sampling parameters sent"
+
+
+def sdk_version(package: str) -> str | None:
+    """`package <version>` as installed, without importing it; None if it is not installed."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return f"{package} {version(package)}"
+    except PackageNotFoundError:
+        return None
 
 
 class PaidCallRefused(RuntimeError):
@@ -147,6 +169,9 @@ class ModelAdapter(ABC):
     paid: ClassVar[bool] = False
     cacheable: ClassVar[bool] = True  # False for adapters that are free and instant (the stub)
     honours_temperature: ClassVar[bool] = True  # False where the API ignores/rejects it
+    # the cache key's temperature for default sampling. An adapter whose requests did not change
+    # when Crowd-Default arrived keeps the key its cached samples already have.
+    default_cache_temperature: ClassVar[float] = DEFAULT_SAMPLING_KEY
     supports_loglik: ClassVar[bool] = False  # True where loglik() can score a given continuation
 
     def __init__(self, name: str, *, allow_paid: bool = False) -> None:
@@ -163,8 +188,21 @@ class ModelAdapter(ABC):
             )
 
     @abstractmethod
-    def generate(self, prompt: Prompt, n: int, temperature: float) -> list[str]:
-        """Return exactly n raw text samples for one prompt."""
+    def generate(self, prompt: Prompt, n: int, temperature: float | None) -> list[str]:
+        """Return exactly n raw text samples for one prompt. `temperature=None`: the model's own
+        default sampling (set nothing); a number: a fixed-temperature experiment."""
+
+    @classmethod
+    def cache_temperature(cls, temperature: float | None) -> float:
+        """The `temperature` field of this adapter's sample-cache keys: an experiment's T, or
+        `default_cache_temperature` for default sampling."""
+        return cls.default_cache_temperature if temperature is None else float(temperature)
+
+    def sampling(self, temperature: float | None) -> dict[str, Any]:
+        """What this adapter's requests set, for the result's `sampling` record."""
+        if temperature is None:
+            return {"policy": "default", "params_sent": {}, "source": PROVIDER_DEFAULT}
+        return {"policy": "temperature", "params_sent": {"temperature": float(temperature)}}
 
     def loglik(self, prompt: Prompt, continuation: str) -> float | None:
         """log P(continuation | prompt) under the model, or None if it can't be computed."""
@@ -180,7 +218,7 @@ class ModelAdapter(ABC):
     def _add_usage(self, input_tokens: int | None, output_tokens: int | None) -> None:
         self.usage.add(int(input_tokens or 0), int(output_tokens or 0))
 
-    def sample(self, prompt: Any, *, k: int, temperature: float, item=None, task=None):
+    def sample(self, prompt: Any, *, k: int, temperature: float | None, item=None, task=None):
         """Legacy `nsb.tasks` interface: k samples of a legacy prompt (system / user /
         completion) or of a harness Prompt."""
         if not hasattr(prompt, "messages"):

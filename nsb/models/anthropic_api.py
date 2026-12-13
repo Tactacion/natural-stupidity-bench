@@ -1,9 +1,11 @@
 """Anthropic Messages API adapter (paid; never constructed without --yes).
 
 Notes for NSB:
-* Current Claude models reject `temperature`/`top_p`/`top_k` (400), so samples use the API's own
-  sampling. `honours_temperature = False` is recorded in every result; this is not the same knob
-  as temperature 1.0 on open models.
+* Current Claude models reject `temperature`/`top_p`/`top_k` (400; on API version 2026-10-21 every
+  model does), so no sampling parameter is ever sent: every sample is Crowd-Default, the API's own
+  sampling. A fixed-temperature experiment is refused (`honours_temperature = False`). The cache
+  keys keep temperature 1.0, the value they had before Crowd-Default, because the requests never
+  changed: no cached sample is drawn again.
 * Thinking cannot be turned off on current models, so `max_tokens` must leave room for it; the
   short answer is the final text block. `effort` (low..max) is the depth control; set it per
   model in the YAML config (`options: {effort: low}`) so it is part of the cache key.
@@ -19,13 +21,14 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 
 from nsb.keys import api_key
-from nsb.models.base import ModelAdapter, Prompt
+from nsb.models.base import PROVIDER_DEFAULT, ModelAdapter, Prompt, sdk_version
 
 
 class AnthropicModel(ModelAdapter):
     kind = "chat"
     paid = True
     honours_temperature = False
+    default_cache_temperature = 1.0  # the key every cached Claude sample already has
 
     def __init__(
         self,
@@ -58,6 +61,15 @@ class AnthropicModel(ModelAdapter):
         no credentials and a key is never held between calls."""
         return self._client if self._client is not None else self.new_client()
 
+    def sampling(self, temperature: float | None) -> dict:
+        return {
+            "policy": "default",
+            "params_sent": {},
+            "source": PROVIDER_DEFAULT,
+            "sdk": sdk_version("anthropic"),
+            "api_version": _api_version(),
+        }
+
     def request(self, prompt: Prompt) -> dict:
         system, turns = prompt.split_system()
         req: dict = {"model": self.name, "max_tokens": self.max_tokens, "messages": turns}
@@ -81,10 +93,19 @@ class AnthropicModel(ModelAdapter):
             self.sample_stats["empty"] += 1
         return text
 
-    def generate(self, prompt: Prompt, n: int, temperature: float) -> list[str]:
-        req = self.request(prompt)  # temperature intentionally not sent (see module docstring)
+    def generate(self, prompt: Prompt, n: int, temperature: float | None) -> list[str]:
+        req = self.request(prompt)  # temperature is never sent (see the module docstring)
         client = self.client
         if self.concurrency == 1 or n == 1:
             return [self._one(req, client) for _ in range(n)]
         with ThreadPoolExecutor(max_workers=min(self.concurrency, n)) as pool:
             return list(pool.map(lambda _: self._one(req, client), range(n)))
+
+
+def _api_version() -> str | None:
+    """The `anthropic-version` header the installed SDK sends (it pins one per release)."""
+    try:
+        from anthropic._constants import ANTHROPIC_API_VERSION
+    except ImportError:
+        return None
+    return str(ANTHROPIC_API_VERSION)
