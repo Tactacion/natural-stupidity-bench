@@ -25,3 +25,4 @@ repos:
         entry: python3 scripts/private_guard.py staged
         language: system
         pass_filenames: false
+        always_run: true  # also on merge commits, where pre-commit otherwise checks conflicts only
