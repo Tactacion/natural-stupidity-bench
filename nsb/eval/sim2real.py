@@ -41,7 +41,7 @@ SUBSETS = {
     "confident": ("exact", "probable"),
     "exact_only": ("exact",),
 }
-OUR_SCORES = ("be_crowd.temperature", "be_crowd.personas", "nsb")
+OUR_SCORES = ("be_crowd.default", "be_crowd.personas", "nsb")
 NAME_COLUMNS = ("simulator", "model", "name", "model_name", "paper_name")
 DEFAULT_CSV = CONFIG_DIR / "sim2real_usi.csv"
 DEFAULT_MAPPING = CONFIG_DIR / "sim2real_31.yaml"

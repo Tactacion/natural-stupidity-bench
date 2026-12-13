@@ -93,21 +93,21 @@ def test_resamples_keep_every_task_s_shape():
 
 def test_few_clusters_looks_at_every_column_of_every_task():
     rows, clusters, ids = _episodes(3, 4)  # be_one: 3 episodes
-    rows += [{"be_crowd.temperature": 0.5}] * 30  # be_crowd: 30 single items
+    rows += [{"be_crowd.default": 0.5}] * 30  # be_crowd: 30 single items
     clusters += [f"item:c{i}" for i in range(30)]
     ids += [f"c{i}" for i in range(30)]
     td = TaskData(rows, ["low"] * len(rows), clusters=clusters, ids=ids)
     s = summarize_tasks([td], n_boot=0)
     assert s["nsb"]["n_clusters"] == 33 and s["nsb"]["few_clusters"]  # its Be-One half: 3
-    assert not s["be_crowd.temperature"]["few_clusters"]
-    big = TaskData([{"be_crowd.temperature": 0.5}] * 30, ["low"] * 30)
-    tiny = TaskData([{"be_crowd.temperature": 0.5}] * 3, ["low"] * 3)
+    assert not s["be_crowd.default"]["few_clusters"]
+    big = TaskData([{"be_crowd.default": 0.5}] * 30, ["low"] * 30)
+    tiny = TaskData([{"be_crowd.default": 0.5}] * 3, ["low"] * 3)
     two = summarize_tasks([big, tiny], n_boot=0)["nsb"]
     assert two["n_clusters"] == 33 and two["few_clusters"]  # the 3-item task flags the mean
 
 
 def test_resamples_that_lose_a_column_are_dropped_not_mixed_in():
-    rows = [{"be_crowd.temperature": 0.2}] * 59 + [{"be_crowd.temperature": 0.2, "excel": 1.0}]
+    rows = [{"be_crowd.default": 0.2}] * 59 + [{"be_crowd.default": 0.2, "excel": 1.0}]
     s = summarize_tasks([TaskData(rows, ["low"] * 60)], n_boot=400)
     assert s["excel"]["value"] == 1.0
     assert s["excel"]["n_boot_dropped"] > 100 and s["excel"]["ci"] is None  # most miss it
@@ -120,7 +120,7 @@ def test_resamples_that_lose_a_column_are_dropped_not_mixed_in():
 def _crowd(values, ids=None):
     ids = ids or [f"i{i}" for i in range(len(values))]
     return TaskData(
-        [{"be_crowd.temperature": float(v)} for v in values], ["low"] * len(values), ids=ids
+        [{"be_crowd.default": float(v)} for v in values], ["low"] * len(values), ids=ids
     )
 
 
@@ -180,8 +180,7 @@ def _result(model, task, values, *, variant="main", episodes=None):
 
 def _vals(xs, know=None):
     return [
-        {"be_crowd.temperature": float(x), **({"know": know} if know is not None else {})}
-        for x in xs
+        {"be_crowd.default": float(x), **({"know": know} if know is not None else {})} for x in xs
     ]
 
 
@@ -266,18 +265,18 @@ def test_board_surfaces_the_share_format_check():
             }
         }
 
-    vals = [{"be_crowd.temperature": 0.5}] * 12
+    vals = [{"be_crowd.default": 0.5}] * 12
     a, b = _result("A", "wordle", vals), _result("B", "wordle", vals)
-    a["metrics"] = {"be_crowd.temperature": check(True)}
-    b["metrics"] = {"be_crowd.temperature": check(False)}
+    a["metrics"] = {"be_crowd.default": check(True)}
+    b["metrics"] = {"be_crowd.default": check(False)}
     board = build_board([a, b], split="test_public", n_boot=0)
     rows = {m["id"]: m for m in board["models"]}
-    assert rows["A"]["format_sensitive"] == ["wordle be_crowd.temperature"]
+    assert rows["A"]["format_sensitive"] == ["wordle be_crowd.default"]
     assert rows["B"]["format_sensitive"] == []
-    fc = rows["A"]["tasks"]["wordle"]["format_check"]["be_crowd.temperature"]
+    fc = rows["A"]["tasks"]["wordle"]["format_check"]["be_crowd.default"]
     assert fc["excess_gap"] == 0.09 and "score_vs_scoredle" not in fc
     (note,) = [n for n in board["notes"] if "share format" in n]
-    assert "A: wordle be_crowd.temperature" in note and "B:" not in note
+    assert "A: wordle be_crowd.default" in note and "B:" not in note
 
 
 def test_robust_results_raise_no_flags():

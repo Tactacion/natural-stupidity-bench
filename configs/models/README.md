@@ -11,6 +11,10 @@ models:
     options: {dtype: bfloat16}      # optional, passed to the adapter
 ```
 
+Local models sample at their checkpoint's own `generation_config.json` (Crowd-Default). A
+conversion without one (mlx-community repos) takes `options: {generation_config: <source repo
+or dir>}`, or it decodes greedily, transformers' default for an unset `do_sample`.
+
 | File | What |
 |---|---|
 | `base_vs_instruct.yaml` | Llama 3.1 8B and Qwen2.5 7B, base and instruct (`--backend vllm` to use vLLM) |
