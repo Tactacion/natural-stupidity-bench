@@ -7,9 +7,9 @@ setup:            ## install Python deps (all extras) + engines + git hooks
 	@command -v stockfish >/dev/null || brew install stockfish
 	$(UV) run pre-commit install || true
 
-lint:
-	$(UV) run ruff check nsb tests
-	$(UV) run ruff format --check nsb tests
+lint:            ## same ruff version as the pre-commit hook
+	$(UV)x ruff@0.8.6 check nsb tests
+	$(UV)x ruff@0.8.6 format --check nsb tests
 
 test:
 	$(UV) run pytest -q

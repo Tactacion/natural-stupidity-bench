@@ -19,6 +19,10 @@ dependencies = [
     "nltk>=3.9",            # ProtoQA WordNet answer matcher (survey_says)
 ]
 
+[project.urls]
+Repository = "https://github.com/Tactacion/natural-stupidity-bench"
+Issues = "https://github.com/Tactacion/natural-stupidity-bench/issues"
+
 [project.optional-dependencies]
 # Quick, Draw! classifier + human-vs-model discriminator.
 draw = ["torch>=2.3"]

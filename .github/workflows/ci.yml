@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install Stockfish
+        run: |
+          sudo apt-get update && sudo apt-get install -y stockfish
+          echo "/usr/games" >> "$GITHUB_PATH"
+      - name: Install dependencies
+        run: uv sync --extra api
+      - name: Lint
+        # Same ruff as the pre-commit hook (.pre-commit-config.yaml), so CI and commits agree.
+        run: |
+          uvx ruff@0.8.6 check nsb tests
+          uvx ruff@0.8.6 format --check nsb tests
+      - name: Tests
+        # No held-back data and no API keys here: tests that need them skip, and nothing paid runs.
+        run: uv run pytest -q
