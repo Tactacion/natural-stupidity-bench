@@ -17,10 +17,15 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-      - name: Install Stockfish
+      - name: Install Stockfish 19
+        # The version the chess labels were made with; Ubuntu's package is older and labels differ.
         run: |
-          sudo apt-get update && sudo apt-get install -y stockfish
-          echo "/usr/games" >> "$GITHUB_PATH"
+          curl -sSL -o sf.tar.gz https://github.com/official-stockfish/Stockfish/releases/download/sf_19/stockfish-linux-x86-64-universal.tar.gz
+          echo "9defc0d4e55d49c65a6d042f3e571a39fcea499ade6dbe741b53b8c65e03611f  sf.tar.gz" | sha256sum -c -
+          tar xzf sf.tar.gz stockfish/stockfish-linux-x86-64-universal
+          sudo install -m 755 stockfish/stockfish-linux-x86-64-universal /usr/local/bin/stockfish
+          rm -rf sf.tar.gz stockfish
+          echo quit | stockfish | head -1
       - name: Install dependencies
         run: uv sync --extra api
       - name: Lint
